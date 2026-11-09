@@ -42,9 +42,12 @@ designed and implemented by OVN-Kubernetes
 * [RouteAdvertisements](routeadvertisements-api-spec.md)
 * [VTEP](vtep-api-spec.md)
 * [ClusterNetworkConnect](clusternetworkconnect-api-spec.md)
+* [NetworkSelectors](networkselectors-api-spec.md) - shared by RouteAdvertisements and ClusterNetworkConnect
 
 ## Updating API reference docs
+
 Update the API reference docs by running the following make target:
+
 ```bash
-$ make -C docs/ generate-api-reference
+make -C docs api-reference
 ```
