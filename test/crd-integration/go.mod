@@ -10,7 +10,7 @@ module github.com/ovn-kubernetes/ovn-kubernetes/test/crd-integration
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.26.11
 
 require (
 	github.com/google/cel-go v0.29.2
