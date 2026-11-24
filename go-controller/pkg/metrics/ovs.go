@@ -800,20 +800,29 @@ func setOvsPortMissPktsInfo(interfaceBridge, interfacePort, interfaceName, inter
 		interfaceBridge, interfacePort, interfaceName).Set(float64(dropPacktCount))
 }
 
-func setOvsInterfaceQdiscIngress(interfaceName string, bridgeName string, portName string,
-	link netlink.Link) {
-	var metricValue float64 = -1
-	var err error
-
-	if link == nil {
-		if link, err = util.GetNetLinkOps().LinkByName(interfaceName); err != nil {
-			klog.Errorf("Failed to find interface %s: %v", interfaceName, err)
+func ingressQdiscCounts() map[int]int {
+	qdiscs, err := netlink.QdiscList(nil)
+	if err != nil {
+		klog.Errorf("Failed to list qdiscs for OVS interface metrics: %v", err)
+		return nil
+	}
+	counts := make(map[int]int)
+	for _, qdisc := range qdiscs {
+		if _, ok := qdisc.(*netlink.Ingress); ok {
+			counts[qdisc.Attrs().LinkIndex]++
 		}
 	}
-	if link != nil {
-		numOfIngress, err := util.GetNetLinkOps().CountIngressFilters(link)
-		if err == nil {
-			metricValue = float64(numOfIngress)
+	return counts
+}
+
+func setOvsInterfaceQdiscIngress(interfaceName, bridgeName, portName string, counts map[int]int) {
+	metricValue := float64(-1)
+	if counts != nil {
+		link, err := util.GetNetLinkOps().LinkByName(interfaceName)
+		if err != nil {
+			klog.Errorf("Failed to find interface %s: %v", interfaceName, err)
+		} else {
+			metricValue = float64(counts[link.Attrs().Index])
 		}
 	}
 	ovsInterfaceMetricsDataMap["interface_ingress_qdisc_total"].metric.WithLabelValues(
@@ -852,6 +861,9 @@ func ovsInterfaceMetricsUpdate(ovsDBClient libovsdbclient.Client,
 	if err != nil {
 		return fmt.Errorf("failed to get ovsdb interface table :(%v)", err)
 	}
+	// Some kernels dump the whole namespace even when asked for a single link.
+	// Share one dump across the interfaces that export this metric.
+	qdiscCounts := sync.OnceValue(ingressQdiscCounts)
 	for _, interfaceInfo := range interfaceList {
 		interfaceName := interfaceInfo.Name
 		interfaceData := interfaceInfoMap[interfaceInfo.UUID]
@@ -897,7 +909,7 @@ func ovsInterfaceMetricsUpdate(ovsDBClient libovsdbclient.Client,
 		}
 
 		if interfaceTypeValue != 2 && interfaceTypeValue != 9 && interfaceTypeValue != 10 {
-			setOvsInterfaceQdiscIngress(interfaceName, interfaceData.bridge, portName, nil)
+			setOvsInterfaceQdiscIngress(interfaceName, interfaceData.bridge, portName, qdiscCounts())
 		}
 		// set interface limits, if any, on the number of new connections (i.e. missed packets)  initiated.
 		setOvsPortMissPktsInfo(interfaceData.bridge, portName, interfaceName, interfaceInfo.Status["driver_name"])
