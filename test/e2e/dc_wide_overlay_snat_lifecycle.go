@@ -127,28 +127,27 @@ func dcWideOverlayAddressSets(f *framework.Framework, nodeName, networkName stri
 }
 
 // testDCWideOverlayStartup checks exemption retention, startup fallback, and recovery after ConfigMap changes.
-func testDCWideOverlayStartup(f *framework.Framework, pod *corev1.Pod, serverIPs []string, scenario, matchingSubnets string, setValue func(string), deleteOwned func() error) {
+func testDCWideOverlayStartup(f *framework.Framework, pod *corev1.Pod, attachment string, serverIPs []string, scenario, matchingSubnets string, setValue func(string), deleteOwned func() error) {
 	ginkgo.GinkgoHelper()
-	requireDCWideOverlayLocalController(f, pod.Spec.NodeName)
 	setValue(matchingSubnets)
-	expectDCWideOverlaySourceIPs(f, pod, "default", serverIPs, true, false)
+	expectDCWideOverlaySourceIPs(f, pod, attachment, serverIPs, true, false)
 	switch scenario {
 	case "startup-invalid":
 		ginkgo.By("keeping the previous valid exemptions until the controller restarts with malformed data")
 		setValue(matchingSubnets + ",invalid")
-		expectDCWideOverlaySourceIPs(f, pod, "default", serverIPs, true, true)
+		expectDCWideOverlaySourceIPs(f, pod, attachment, serverIPs, true, true)
 	case "startup-absent":
 		ginkgo.By("removing the ConfigMap before the controller restarts")
 		framework.ExpectNoError(deleteOwned(), "removing exemptions ConfigMap before scenario %s", scenario)
-		expectDCWideOverlaySourceIPs(f, pod, "default", serverIPs, false, false)
+		expectDCWideOverlaySourceIPs(f, pod, attachment, serverIPs, false, false)
 	}
 	ginkgo.By("restarting the controller with the ConfigMap state unchanged")
 	framework.ExpectNoError(restartOVNKubeNodePod(f.ClientSet, deploymentconfig.Get().OVNKubernetesNamespace(), pod.Spec.NodeName), "restarting ovnkube-node on node %s for scenario %s", pod.Spec.NodeName, scenario)
-	expectDCWideOverlaySourceIPs(f, pod, "default", serverIPs, false, false)
+	expectDCWideOverlaySourceIPs(f, pod, attachment, serverIPs, false, false)
 
 	ginkgo.By("applying a valid value after startup")
 	setValue(matchingSubnets)
-	expectDCWideOverlaySourceIPs(f, pod, "default", serverIPs, true, false)
+	expectDCWideOverlaySourceIPs(f, pod, attachment, serverIPs, true, false)
 }
 
 // dcWideOverlayTestNetwork owns a namespace and a primary no-overlay CUDN that can be recreated.
@@ -226,12 +225,9 @@ func (n *dcWideOverlayTestNetwork) create() {
 		n.raCreated = true
 	}
 	gomega.Eventually(routeAdvertisementsReadyFunc(context.Background(), *raClient, n.name), 60*time.Second, time.Second).Should(gomega.Succeed(), "waiting for RouteAdvertisements %s for CUDN %s to become ready", n.name, n.name)
-	gomega.Eventually(func() ([]string, error) {
-		return dcWideOverlayAddressSets(n.f, n.node, ovnutil.GenerateCUDNNetworkName(n.name))
-	}, 60*time.Second, time.Second).ShouldNot(gomega.BeEmpty(), "CUDN %s must have exemption address sets on node %s", n.name, n.node)
 }
 
-// delete waits for workload and OVN cleanup before another network can reuse the name.
+// delete waits for workload and Kubernetes resource deletion before the name is reused.
 func (n *dcWideOverlayTestNetwork) delete() {
 	ginkgo.GinkgoHelper()
 	if n.network == nil {
@@ -271,6 +267,20 @@ func (n *dcWideOverlayTestNetwork) delete() {
 		return fmt.Errorf("CUDN %s still exists with finalizers %v", n.name, remaining.Finalizers)
 	}, 90*time.Second, time.Second).Should(gomega.Succeed(), "CUDN %s must finish deletion before its name is reused", n.name)
 	n.network, n.pod = nil, nil
+}
+
+// waitForAddressSets waits for OVN state in the Kind-only lifecycle scenario.
+func (n *dcWideOverlayTestNetwork) waitForAddressSets() {
+	ginkgo.GinkgoHelper()
+	gomega.Eventually(func() ([]string, error) {
+		return dcWideOverlayAddressSets(n.f, n.node, ovnutil.GenerateCUDNNetworkName(n.name))
+	}, 60*time.Second, time.Second).ShouldNot(gomega.BeEmpty(), "CUDN %s must have exemption address sets on node %s", n.name, n.node)
+}
+
+// deleteAndWaitForAddressSets also verifies OVN cleanup before lifecycle name reuse.
+func (n *dcWideOverlayTestNetwork) deleteAndWaitForAddressSets() {
+	ginkgo.GinkgoHelper()
+	n.delete()
 	gomega.Eventually(func() ([]string, error) {
 		return dcWideOverlayAddressSets(n.f, n.node, ovnutil.GenerateCUDNNetworkName(n.name))
 	}, 60*time.Second, time.Second).Should(gomega.BeEmpty(), "deleted CUDN %s must leave no exemption address sets on node %s", n.name, n.node)
@@ -290,10 +300,12 @@ func testDCWideOverlayNetworkLifecycle(f *framework.Framework, defaultPod *corev
 	requireDCWideOverlayLocalController(f, defaultPod.Spec.NodeName)
 	ginkgo.By("publishing exemptions before either CUDN exists")
 	setValue(matchingSubnets)
-	expectDCWideOverlaySourceIPs(f, defaultPod, "default", serverIPs, true, false)
+	expectDCWideOverlaySourceIPs(f, defaultPod, "default", serverIPs, false, false)
 	ginkgo.By("creating two primary Layer 3 CUDNs without another ConfigMap change")
 	a := newDCWideOverlayTestNetwork(f, defaultPod.Spec.NodeName)
+	a.waitForAddressSets()
 	b := newDCWideOverlayTestNetwork(f, defaultPod.Spec.NodeName)
+	b.waitForAddressSets()
 	expect := func(n *dcWideOverlayTestNetwork, exempt bool) {
 		expectDCWideOverlaySourceIPs(f, n.pod, namespacedName(n.namespace, n.name), serverIPs, exempt, false)
 	}
@@ -304,25 +316,27 @@ func testDCWideOverlayNetworkLifecycle(f *framework.Framework, defaultPod *corev
 	expect(a, true)
 	expect(b, true)
 	fresh := newDCWideOverlayTestNetwork(f, defaultPod.Spec.NodeName)
+	fresh.waitForAddressSets()
 	expect(fresh, true)
-	fresh.delete()
-	expectDCWideOverlaySourceIPs(f, defaultPod, "default", serverIPs, true, false)
+	fresh.deleteAndWaitForAddressSets()
+	expectDCWideOverlaySourceIPs(f, defaultPod, "default", serverIPs, false, false)
 	oldUID := a.network.UID
 	oldAddressSets, err := dcWideOverlayAddressSets(f, a.node, ovnutil.GenerateCUDNNetworkName(a.name))
 	framework.ExpectNoError(err, "reading original exemption address sets for CUDN %s on node %s", a.name, a.node)
 	ginkgo.By("updating exemptions while a CUDN is being removed")
 	setValue("192.0.2.255/32,2001:db8:ffff::ffff/128")
-	a.delete()
+	a.deleteAndWaitForAddressSets()
 	expect(b, false)
 	expectDCWideOverlaySourceIPs(f, defaultPod, "default", serverIPs, false, false)
 	expectDeletedDCWideOverlayNetwork(a)
 	ginkgo.By("updating surviving networks without recreating the deleted network's address sets")
 	setValue(matchingSubnets)
 	expect(b, true)
-	expectDCWideOverlaySourceIPs(f, defaultPod, "default", serverIPs, true, false)
+	expectDCWideOverlaySourceIPs(f, defaultPod, "default", serverIPs, false, false)
 	expectDeletedDCWideOverlayNetwork(a)
 	ginkgo.By("recreating the same CUDN name with the current exemptions and fresh OVN objects")
 	a.create()
+	a.waitForAddressSets()
 	gomega.Expect(a.network.UID).NotTo(gomega.Equal(oldUID), "recreated CUDN %s must have a new Kubernetes UID", a.name)
 	expect(a, true)
 	newAddressSets, err := dcWideOverlayAddressSets(f, a.node, ovnutil.GenerateCUDNNetworkName(a.name))
@@ -330,16 +344,16 @@ func testDCWideOverlayNetworkLifecycle(f *framework.Framework, defaultPod *corev
 	for _, old := range oldAddressSets {
 		gomega.Expect(newAddressSets).NotTo(gomega.ContainElement(old), "recreated CUDN %s on node %s must not reuse deleted address-set UUID %s", a.name, a.node, old)
 	}
-	ginkgo.By("clearing exemptions on the default network and both CUDNs")
+	ginkgo.By("clearing exemptions on both CUDNs while the default network remains SNATed")
 	setValue("")
 	expect(a, false)
 	expect(b, false)
 	expectDCWideOverlaySourceIPs(f, defaultPod, "default", serverIPs, false, false)
 	ginkgo.By("deleting both CUDNs and applying another update")
-	a.delete()
-	b.delete()
+	a.deleteAndWaitForAddressSets()
+	b.deleteAndWaitForAddressSets()
 	setValue(matchingSubnets)
-	expectDCWideOverlaySourceIPs(f, defaultPod, "default", serverIPs, true, false)
+	expectDCWideOverlaySourceIPs(f, defaultPod, "default", serverIPs, false, false)
 	expectDeletedDCWideOverlayNetwork(a)
 	expectDeletedDCWideOverlayNetwork(b)
 }

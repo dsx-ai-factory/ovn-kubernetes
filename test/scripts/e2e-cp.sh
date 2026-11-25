@@ -181,6 +181,13 @@ elif [[ "${WHAT}" = "${NETWORK_SEGMENTATION_TESTS}"* ]]; then
   skip_label "Feature:DCWideOverlaySNATExemptions"
   shift # don't "focus" on Network Segmentation since we filter by label
 elif [[ "${WHAT}" != "${NETWORK_SEGMENTATION_TESTS}"* ]]; then
+  # Fail before label filtering can silently discard explicitly required coverage.
+  if [[ "${ENABLE_NO_OVERLAY:-false}" == true && "${ENABLE_NO_OVERLAY_MANAGED_ROUTING:-false}" != true &&
+        "${ENABLE_DC_WIDE_OVERLAY_SNAT_EXEMPTIONS:-false}" == true ]] &&
+     [[ "${ENABLE_NETWORK_SEGMENTATION:-false}" != true || "${ENABLE_ROUTE_ADVERTISEMENTS:-false}" != true ]]; then
+    echo "DC-wide SNAT exemption coverage requires ENABLE_NETWORK_SEGMENTATION=true and ENABLE_ROUTE_ADVERTISEMENTS=true" >&2
+    exit 1
+  fi
   if [ "$ENABLE_NETWORK_SEGMENTATION" == true ] && [ "$ENABLE_ROUTE_ADVERTISEMENTS" == true ]; then
     skip_label "Feature:NetworkSegmentation && !(Feature:RouteAdvertisements)"
   else

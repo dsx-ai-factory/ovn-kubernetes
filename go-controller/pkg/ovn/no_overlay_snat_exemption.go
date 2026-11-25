@@ -148,7 +148,7 @@ func syncNoOverlaySNATExemptionAddressSet(
 	desiredAddrs = append(desiredAddrs, allLocalNodeIPs...)
 
 	// Merge configured DC-wide prefixes only for the network's enabled families.
-	if config.NoOverlay.EnableDCWideOverlaySNATExemptions {
+	if config.NoOverlay.EnableDCWideOverlaySNATExemptions && isDCWideOverlaySNATExemptionEligible(netInfo) {
 		ipv4Mode, ipv6Mode := netInfo.IPMode()
 		for _, cidr := range getDCWideOverlaySubnets() {
 			if (utilnet.IsIPv6CIDRString(cidr) && ipv6Mode) || (!utilnet.IsIPv6CIDRString(cidr) && ipv4Mode) {
@@ -208,20 +208,18 @@ func getNoOverlaySNATExemptionAsUUID(
 	return v4UUID, v6UUID, nil
 }
 
-// needsSNATExemptions reports whether this network uses no-overlay exemption sets.
-func (oc *BaseNetworkController) needsSNATExemptions() bool {
-	if oc.TopologyType() != types.Layer3Topology {
-		return false
-	}
-	if oc.IsUserDefinedNetwork() {
-		return oc.Transport() == types.NetworkTransportNoOverlay && oc.OutboundSNAT() == types.NoOverlaySNATEnabled
-	}
-	return util.IsNoOverlaySNATExemptionNeeded(oc)
+// isDCWideOverlaySNATExemptionEligible reports network eligibility independently of the feature flag.
+func isDCWideOverlaySNATExemptionEligible(netInfo util.NetInfo) bool {
+	return netInfo.IsUserDefinedNetwork() &&
+		netInfo.IsPrimaryNetwork() &&
+		netInfo.TopologyType() == types.Layer3Topology &&
+		netInfo.Transport() == types.NetworkTransportNoOverlay &&
+		netInfo.OutboundSNAT() == types.NoOverlaySNATEnabled
 }
 
 // ReconcileSNATExemptions updates exemptions; callers must hold the node-handler lock.
 func (oc *BaseNetworkController) ReconcileSNATExemptions() error {
-	if !oc.needsSNATExemptions() {
+	if !isDCWideOverlaySNATExemptionEligible(oc.GetNetInfo()) {
 		return nil
 	}
 

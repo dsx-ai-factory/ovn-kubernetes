@@ -105,8 +105,10 @@ Traffic to remote nodes, to the Kubernetes API server, and to DNS is always SNAT
 
 No-overlay deployments can use additional destination subnets that must
 preserve source pod or VM addresses. LaunchLayer supplies these subnets in VMaaS
-deployments. These exemptions apply to the default network and primary Layer 3
-CUDNs with no-overlay transport and outbound SNAT enabled. Routing and isolation remain fabric responsibilities.
+deployments. These exemptions apply to primary Layer 3 CUDNs with no-overlay
+transport and outbound SNAT enabled. Routing and isolation remain fabric
+responsibilities. The cluster default network does not use these DC-wide
+exemptions.
 
 An external service or administrator creates and updates the following ConfigMap
 in the controller's Kubernetes cluster, in the configured OVN namespace
@@ -202,7 +204,7 @@ Set the Helm flag to `false` to disable the watch. DPU-host node processes do no
 run the watcher; the DPU controller watches their API server.
 
 One controller per ovnkube-controller process maintains a shared Go CIDR list.
-Initial data is loaded before network controllers start. Each network merges
+Initial data is loaded before network controllers start. Each eligible CUDN merges
 those CIDRs with its own subnets and local node IPs in its existing
 `exempted_ext_ips` address set.
 The SNAT rule's `match` and priority remain unchanged.
@@ -266,7 +268,8 @@ before subsequent specs execute. The runner checks feature configuration and
 writer access even when invoked from a fresh shell after cluster creation.
 
 The `Feature:NoOverlay` e2e cases use an external echo server to check
-source addresses on the default network and primary Layer 3 CUDNs:
+source addresses on primary Layer 3 CUDNs and verify that the default network
+remains SNATed when default-network outbound SNAT is enabled:
 
 - ConfigMap creation, valid and malformed updates, deletion, recreation and clearing.
 - Controller startup with malformed or absent ConfigMap data, followed by valid
@@ -284,14 +287,20 @@ the deployed policy in an isolated namespace also verifies actual garbage
 collection and namespace termination without deleting the OVN namespace.
 CUDN subnets come from the shared BGP test allocator.
 
-These cases require the no-overlay lane with shared gateway mode, outbound SNAT,
-default-network advertisement and the BGP external-server fixture. Startup and
-network lifecycle checks require the standard Kind deployment with a controller
-and NBDB on the workload node; unsupported layouts skip those lifecycle checks.
+These cases require the no-overlay lane with shared gateway mode, network
+segmentation, route advertisements, default-network advertisement and the BGP
+external-server fixture. Test CUDNs enable their own outbound SNAT. The network
+lifecycle scenario also requires default-network outbound SNAT; the updates
+scenario runs without it and omits only the default-network source-IP check.
+Startup and network lifecycle checks skip non-Kind providers. On Kind, they
+require a controller and NBDB on the workload node and fail if that layout is
+missing. Startup checks validate the layout before creating their test CUDN.
 The Kind helper and companion CI configuration default
 `ENABLE_DC_WIDE_OVERLAY_SNAT_EXEMPTIONS` to `ENABLE_NO_OVERLAY` and configure
-writer groups when the feature is enabled. An explicit `true` tells the tests to
-fail if feature configuration or writer authorization is missing. Set it to
+writer groups when the feature is enabled. In unmanaged no-overlay lanes, an
+explicit `true` tells the control-plane runner to fail before label filtering if
+network segmentation or route advertisements are disabled. It also tells the
+tests to fail if feature configuration or writer authorization is missing. Set it to
 `false` to skip these cases. When the flag is unset, tests skip if configuration
 or writer access is unavailable, or an externally managed exemptions ConfigMap
 already exists.

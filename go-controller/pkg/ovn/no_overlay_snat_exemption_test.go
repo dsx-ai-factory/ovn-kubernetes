@@ -8,6 +8,7 @@ import (
 	"net"
 	"sync"
 
+	cnitypes "github.com/containernetworking/cni/pkg/types"
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 
@@ -15,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilnet "k8s.io/utils/net"
 
+	ovncnitypes "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/cni/types"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/config"
 	nodecontroller "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/controllers/node"
 	libovsdbops "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/libovsdb/ops"
@@ -30,6 +32,7 @@ func (*snatGuardTestNetInfo) TopologyType() string       { return types.Layer2To
 func (*snatGuardTestNetInfo) Transport() string          { return types.NetworkTransportNoOverlay }
 func (*snatGuardTestNetInfo) OutboundSNAT() string       { return types.NoOverlaySNATEnabled }
 func (*snatGuardTestNetInfo) IsUserDefinedNetwork() bool { return true }
+func (*snatGuardTestNetInfo) IsPrimaryNetwork() bool     { return true }
 
 type dcWideBaseNodeHandler struct {
 	*BaseNetworkController
@@ -74,21 +77,41 @@ var _ = ginkgo.Describe("No-Overlay SNAT Exemption Address Set", func() {
 		setDCWideOverlaySubnets(nil)
 	})
 
+	newCUDNNetInfo := func(subnets string) util.NetInfo {
+		ginkgo.GinkgoHelper()
+		info, err := util.NewNetInfo(&ovncnitypes.NetConf{
+			NetConf:      cnitypes.NetConf{Name: "cluster_udn_dc-wide-test"},
+			NADName:      "dc-wide-test/dc-wide-test",
+			Role:         types.NetworkRolePrimary,
+			Topology:     types.Layer3Topology,
+			Subnets:      subnets,
+			Transport:    types.NetworkTransportNoOverlay,
+			OutboundSNAT: types.NoOverlaySNATEnabled,
+		}, nil)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		return info
+	}
+
+	newCUDNController := func() *BaseNetworkController {
+		ginkgo.GinkgoHelper()
+		info := newCUDNNetInfo("10.128.0.0/14/24,fd00:128::/48/64")
+		return &BaseNetworkController{
+			CommonNetworkControllerInfo: fakeOvn.controller.CommonNetworkControllerInfo,
+			ReconcilableNetInfo:         util.NewReconcilableNetInfo(info),
+			controllerName:              "dc-wide-test-controller",
+			nodeReconciler:              fakeOvn.controller.nodeReconciler,
+			addressSetFactory:           addressset.NewOvnAddressSetFactory(fakeOvn.nbClient, true, true),
+		}
+	}
+
 	ginkgo.It("updates existing exemptions through registered node handlers without changing NAT matches", func() {
 		config.NoOverlay.EnableDCWideOverlaySNATExemptions = true
 		config.Gateway.Mode = config.GatewayModeShared
-		config.Default.Transport = types.NetworkTransportNoOverlay
-		config.NoOverlay.OutboundSNAT = types.NoOverlaySNATEnabled
 		config.IPv6Mode = true
-		netInfo.transport = types.NetworkTransportNoOverlay
-		netInfo.outboundSNAT = types.NoOverlaySNATEnabled
-		netInfo.topology = types.Layer3Topology
-		netInfo.ipMode = &[2]bool{true, true}
-		_, subnet, err := net.ParseCIDR("10.128.0.0/14")
-		gomega.Expect(err).NotTo(gomega.HaveOccurred())
-		netInfo.subnets = []config.CIDRNetworkEntry{{CIDR: subnet, HostSubnetLength: 24}}
-		config.Default.ClusterSubnets = netInfo.subnets
-		addressSetFactory = addressset.NewOvnAddressSetFactory(fakeOvn.nbClient, true, true)
+		base := newCUDNController()
+		netInfo := base.GetNetInfo()
+		controllerName := base.controllerName
+		addressSetFactory = base.addressSetFactory
 		gomega.Expect(syncNoOverlaySNATExemptionAddressSet(addressSetFactory, netInfo, controllerName, []string{"192.0.2.10"})).To(gomega.Succeed())
 		as, err := getNoOverlaySNATExemptionAddressSet(addressSetFactory, netInfo, controllerName)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
@@ -111,8 +134,6 @@ var _ = ginkgo.Describe("No-Overlay SNAT Exemption Address Set", func() {
 		_, err = fakeOvn.fakeClient.KubeClient.CoreV1().Nodes().Create(context.Background(), node, metav1.CreateOptions{})
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 		gomega.Eventually(func() error { _, err := fakeOvn.watcher.GetNode("node1"); return err }).Should(gomega.Succeed())
-		base := &fakeOvn.controller.BaseNetworkController
-		base.addressSetFactory = addressSetFactory
 		gomega.Expect(base.nodeReconciler.RegisterNetworkController(&dcWideBaseNodeHandler{BaseNetworkController: base})).To(gomega.Succeed())
 		defer base.nodeReconciler.DeregisterNetworkController(base.GetNetworkName())
 		c := NewDCWideOverlaySubnetsController(fakeOvn.watcher.ConfigMapCoreInformer(), base.nodeReconciler)
@@ -125,14 +146,14 @@ var _ = ginkgo.Describe("No-Overlay SNAT Exemption Address Set", func() {
 			Data: map[string]string{dcWideOverlaySubnetsKey: "10.20.0.0/16,fd00:20::/48,10.128.0.0/14"}}
 		_, err = fakeOvn.fakeClient.KubeClient.CoreV1().ConfigMaps(cm.Namespace).Create(context.Background(), cm, metav1.CreateOptions{})
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
-		gomega.Eventually(addresses).Should(gomega.ConsistOf("10.128.0.0/14", "192.0.2.10", "10.20.0.0/16", "fd00:20::/48"))
+		gomega.Eventually(addresses).Should(gomega.ConsistOf("10.128.0.0/14", "fd00:128::/48", "192.0.2.10", "10.20.0.0/16", "fd00:20::/48"))
 		// An unrelated node sync must preserve the configured prefixes.
 		gomega.Expect(syncNoOverlaySNATExemptionAddressSet(addressSetFactory, netInfo, controllerName, []string{"192.0.2.10"})).To(gomega.Succeed())
-		gomega.Expect(addresses()).To(gomega.ConsistOf("10.128.0.0/14", "192.0.2.10", "10.20.0.0/16", "fd00:20::/48"))
+		gomega.Expect(addresses()).To(gomega.ConsistOf("10.128.0.0/14", "fd00:128::/48", "192.0.2.10", "10.20.0.0/16", "fd00:20::/48"))
 		cm.Data[dcWideOverlaySubnetsKey] = "10.30.0.0/16"
 		_, err = fakeOvn.fakeClient.KubeClient.CoreV1().ConfigMaps(cm.Namespace).Update(context.Background(), cm, metav1.UpdateOptions{})
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
-		gomega.Eventually(addresses).Should(gomega.ConsistOf("10.128.0.0/14", "192.0.2.10", "10.30.0.0/16"))
+		gomega.Eventually(addresses).Should(gomega.ConsistOf("10.128.0.0/14", "fd00:128::/48", "192.0.2.10", "10.30.0.0/16"))
 		cm.Data[dcWideOverlaySubnetsKey] = "invalid"
 		_, err = fakeOvn.fakeClient.KubeClient.CoreV1().ConfigMaps(cm.Namespace).Update(context.Background(), cm, metav1.UpdateOptions{})
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
@@ -144,18 +165,19 @@ var _ = ginkgo.Describe("No-Overlay SNAT Exemption Address Set", func() {
 			return obj.(*corev1.ConfigMap).Data[dcWideOverlaySubnetsKey]
 		}).Should(gomega.Equal("invalid"))
 		gomega.Expect(c.sync(cm.Namespace + "/" + cm.Name)).To(gomega.Succeed())
-		gomega.Expect(addresses()).To(gomega.ConsistOf("10.128.0.0/14", "192.0.2.10", "10.30.0.0/16"))
+		gomega.Expect(addresses()).To(gomega.ConsistOf("10.128.0.0/14", "fd00:128::/48", "192.0.2.10", "10.30.0.0/16"))
 		cm.Data[dcWideOverlaySubnetsKey] = "10.40.0.0/16"
 		_, err = fakeOvn.fakeClient.KubeClient.CoreV1().ConfigMaps(cm.Namespace).Update(context.Background(), cm, metav1.UpdateOptions{})
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
-		gomega.Eventually(addresses).Should(gomega.ConsistOf("10.128.0.0/14", "192.0.2.10", "10.40.0.0/16"))
+		gomega.Eventually(addresses).Should(gomega.ConsistOf("10.128.0.0/14", "fd00:128::/48", "192.0.2.10", "10.40.0.0/16"))
 
 		gomega.Expect(fakeOvn.fakeClient.KubeClient.CoreV1().ConfigMaps(cm.Namespace).Delete(context.Background(), cm.Name, metav1.DeleteOptions{})).To(gomega.Succeed())
-		gomega.Eventually(addresses).Should(gomega.ConsistOf("10.128.0.0/14", "192.0.2.10"))
+		gomega.Eventually(addresses).Should(gomega.ConsistOf("10.128.0.0/14", "fd00:128::/48", "192.0.2.10"))
 		gomega.Expect(nats()).To(gomega.ConsistOf(originalNATs))
 	})
 
 	ginkgo.It("skips Layer 2 no-overlay networks without creating an exemption set", func() {
+		config.NoOverlay.EnableDCWideOverlaySNATExemptions = true
 		info := &snatGuardTestNetInfo{ReconcilableNetInfo: fakeOvn.controller.ReconcilableNetInfo}
 		base := &BaseNetworkController{ReconcilableNetInfo: info}
 		gomega.Expect(base.ReconcileSNATExemptions()).To(gomega.Succeed())
@@ -164,17 +186,11 @@ var _ = ginkgo.Describe("No-Overlay SNAT Exemption Address Set", func() {
 	ginkgo.DescribeTable("converges when network lifecycle overlaps CIDR publication", func(duringBootstrap bool) {
 		config.NoOverlay.EnableDCWideOverlaySNATExemptions = true
 		config.Gateway.Mode = config.GatewayModeShared
-		config.Default.Transport = types.NetworkTransportNoOverlay
-		config.NoOverlay.OutboundSNAT = types.NoOverlaySNATEnabled
 		config.IPv6Mode = true
-		_, subnet, err := net.ParseCIDR("10.128.0.0/14")
-		gomega.Expect(err).NotTo(gomega.HaveOccurred())
-		config.Default.ClusterSubnets = []config.CIDRNetworkEntry{{CIDR: subnet, HostSubnetLength: 24}}
-		base := &fakeOvn.controller.BaseNetworkController
-		base.addressSetFactory = addressset.NewOvnAddressSetFactory(fakeOvn.nbClient, true, true)
+		base := newCUDNController()
 		ctx := context.Background()
 		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node1", Annotations: map[string]string{"k8s.ovn.org/host-cidrs": `["192.0.2.10/24"]`}}}
-		_, err = fakeOvn.fakeClient.KubeClient.CoreV1().Nodes().Create(ctx, node, metav1.CreateOptions{})
+		_, err := fakeOvn.fakeClient.KubeClient.CoreV1().Nodes().Create(ctx, node, metav1.CreateOptions{})
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 		gomega.Eventually(func() error { _, err := fakeOvn.watcher.GetNode("node1"); return err }).Should(gomega.Succeed())
 		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: dcWideOverlaySubnetsConfigMapName, Namespace: config.Kubernetes.OVNConfigNamespace},
@@ -217,7 +233,7 @@ var _ = ginkgo.Describe("No-Overlay SNAT Exemption Address Set", func() {
 			v4, v6 := as.GetAddresses()
 			return append(v4, v6...)
 		}
-		gomega.Eventually(addresses).Should(gomega.ConsistOf("10.128.0.0/14", "192.0.2.10", "10.20.0.0/16", "fd00:20::/48"))
+		gomega.Eventually(addresses).Should(gomega.ConsistOf("10.128.0.0/14", "fd00:128::/48", "192.0.2.10", "10.20.0.0/16", "fd00:20::/48"))
 
 		// Hold an in-flight node reconciliation while the CIDRs change and deletion starts.
 		locked, release := make(chan struct{}), make(chan struct{})
@@ -250,7 +266,7 @@ var _ = ginkgo.Describe("No-Overlay SNAT Exemption Address Set", func() {
 		// Reusing the name must target the new handler and bootstrap from the current list.
 		gomega.Expect(base.nodeReconciler.RegisterNetworkController(&dcWideBaseNodeHandler{BaseNetworkController: base})).To(gomega.Succeed())
 		gomega.Expect(c.reconcile(context.Background(), dcWideOverlayNetworkKeyPrefix+base.GetNetworkName())).To(gomega.Succeed())
-		gomega.Eventually(addresses).Should(gomega.ConsistOf("10.128.0.0/14", "192.0.2.10", "10.30.0.0/16"))
+		gomega.Eventually(addresses).Should(gomega.ConsistOf("10.128.0.0/14", "fd00:128::/48", "192.0.2.10", "10.30.0.0/16"))
 	}, ginkgo.Entry("CIDRs published before registration", false), ginkgo.Entry("CIDRs published during bootstrap", true))
 
 	ginkgo.Context("syncNoOverlaySNATExemptionAddressSet", func() {
@@ -261,9 +277,6 @@ var _ = ginkgo.Describe("No-Overlay SNAT Exemption Address Set", func() {
 			netInfo.subnets = []config.CIDRNetworkEntry{
 				{CIDR: cidr, HostSubnetLength: 24},
 			}
-
-			_, err = ensureNoOverlaySNATExemptionAddressSet(addressSetFactory, netInfo, controllerName)
-			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 		})
 
 		ginkgo.It("syncs cluster subnets and node IPs to the address set", func() {
@@ -297,9 +310,10 @@ var _ = ginkgo.Describe("No-Overlay SNAT Exemption Address Set", func() {
 		})
 
 		ginkgo.It("filters DC-wide prefixes by family and ignores them when disabled", func() {
+			netInfo := newCUDNNetInfo("10.128.0.0/14/24")
+			controllerName := getNetworkControllerName(netInfo.GetNetworkName())
 			setDCWideOverlaySubnets([]string{"10.20.0.0/16", "fd00:20::/48"})
 			config.NoOverlay.EnableDCWideOverlaySNATExemptions = true
-			netInfo.ipMode = &[2]bool{true, false}
 			gomega.Expect(syncNoOverlaySNATExemptionAddressSet(addressSetFactory, netInfo, controllerName, []string{"192.0.2.10"})).To(gomega.Succeed())
 			as, err := getNoOverlaySNATExemptionAddressSet(addressSetFactory, netInfo, controllerName)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
@@ -344,7 +358,7 @@ var _ = ginkgo.Describe("No-Overlay SNAT Exemption Address Set", func() {
 		})
 
 		ginkgo.It("creates a missing address-set family during a dual-stack upgrade", func() {
-			as, err := getNoOverlaySNATExemptionAddressSet(addressSetFactory, netInfo, controllerName)
+			as, err := ensureNoOverlaySNATExemptionAddressSet(addressSetFactory, netInfo, controllerName)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 			originalV4UUID, originalV6UUID := as.GetASUUID()
 			gomega.Expect(originalV4UUID).NotTo(gomega.BeEmpty())
