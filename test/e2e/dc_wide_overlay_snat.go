@@ -43,8 +43,23 @@ func testDCWideOverlaySNATExemptions(f *framework.Framework, pod *corev1.Pod, se
 	if os.Getenv("ENABLE_DC_WIDE_OVERLAY_SNAT_EXEMPTIONS") == "false" {
 		ginkgo.Skip("DC-wide SNAT exemption coverage is explicitly disabled")
 	}
-	if IsGatewayModeLocal(f.ClientSet) || !isNoOverlayOutboundSNATEnabled(f) {
-		ginkgo.Skip("default-network exemptions require shared gateway mode and outbound SNAT")
+	if !isNetworkSegmentationEnabled() {
+		if expected {
+			framework.Failf("DC-wide SNAT exemption coverage requires ENABLE_NETWORK_SEGMENTATION=true")
+		}
+		ginkgo.Skip("DC-wide SNAT exemption coverage requires network segmentation")
+	}
+	if os.Getenv("ENABLE_ROUTE_ADVERTISEMENTS") != "true" {
+		if expected {
+			framework.Failf("DC-wide SNAT exemption coverage requires ENABLE_ROUTE_ADVERTISEMENTS=true")
+		}
+		ginkgo.Skip("DC-wide SNAT exemption coverage requires route advertisements")
+	}
+	if IsGatewayModeLocal(f.ClientSet) {
+		ginkgo.Skip("these DC-wide SNAT exemption tests cover shared gateway mode only")
+	}
+	if scenario == "networks" && !isNoOverlayOutboundSNATEnabled(f) {
+		ginkgo.Skip("the default-network negative control requires outbound SNAT")
 	}
 	ctx := context.Background()
 	namespace := deploymentconfig.Get().OVNKubernetesNamespace()
@@ -85,12 +100,8 @@ func testDCWideOverlaySNATExemptions(f *framework.Framework, pod *corev1.Pod, se
 	gomega.Expect(subnets).NotTo(gomega.BeEmpty(), "scenario %s requires at least one external server IP", scenario)
 	matchingSubnets := strings.Join(subnets, ",")
 
-	expectSourceIPs := func(exempt, consistent bool) {
-		expectDCWideOverlaySourceIPs(f, pod, "default", serverIPs, exempt, consistent)
-	}
-
 	var owned *corev1.ConfigMap
-	// Exemptions affect every network; only remove the ConfigMap instance created by this test.
+	// Exemptions affect all eligible CUDNs; only remove the ConfigMap instance created by this test.
 	deleteOwned := func() error {
 		if owned == nil {
 			return nil
@@ -127,6 +138,24 @@ func testDCWideOverlaySNATExemptions(f *framework.Framework, pod *corev1.Pod, se
 		owned = updated
 	}
 
+	if scenario == "networks" {
+		testDCWideOverlayNetworkLifecycle(f, pod, serverIPs, matchingSubnets, setValue)
+		framework.ExpectNoError(deleteOwned(), "clearing exemptions ConfigMap after network lifecycle")
+		return
+	}
+
+	if strings.HasPrefix(scenario, "startup-") {
+		requireDCWideOverlayLocalController(f, pod.Spec.NodeName)
+	}
+	network := newDCWideOverlayTestNetwork(f, pod.Spec.NodeName)
+	// Withdraw exemptions before tearing down the traffic network on failure.
+	ginkgo.DeferCleanup(func() {
+		framework.ExpectNoError(deleteOwned(), "clearing exemptions ConfigMap before network cleanup")
+	})
+	expectSourceIPs := func(exempt, consistent bool) {
+		expectDCWideOverlaySourceIPs(f, network.pod, namespacedName(network.namespace, network.name), serverIPs, exempt, consistent)
+	}
+
 	// ConfigMap deletion is asynchronous; wait for SNAT restoration before later specs run.
 	clearExemptions := func() {
 		ginkgo.GinkgoHelper()
@@ -134,12 +163,7 @@ func testDCWideOverlaySNATExemptions(f *framework.Framework, pod *corev1.Pod, se
 		expectSourceIPs(false, false)
 	}
 	if strings.HasPrefix(scenario, "startup-") {
-		testDCWideOverlayStartup(f, pod, serverIPs, scenario, matchingSubnets, setValue, deleteOwned)
-		clearExemptions()
-		return
-	}
-	if scenario == "networks" {
-		testDCWideOverlayNetworkLifecycle(f, pod, serverIPs, matchingSubnets, setValue)
+		testDCWideOverlayStartup(f, network.pod, namespacedName(network.namespace, network.name), serverIPs, scenario, matchingSubnets, setValue, deleteOwned)
 		clearExemptions()
 		return
 	}
@@ -171,6 +195,9 @@ func testDCWideOverlaySNATExemptions(f *framework.Framework, pod *corev1.Pod, se
 	ginkgo.By("creating exemptions for the external server addresses")
 	setValue(matchingSubnets)
 	expectSourceIPs(true, false)
+	if isNoOverlayOutboundSNATEnabled(f) {
+		expectDCWideOverlaySourceIPs(f, pod, "default", serverIPs, false, true)
+	}
 	ginkgo.By("allowing reads but rejecting unauthorized updates, patches and deletion")
 	_, err = untrusted.CoreV1().ConfigMaps(namespace).Get(ctx, owned.Name, metav1.GetOptions{})
 	framework.ExpectNoError(err, "reading ConfigMap %s/%s as the untrusted writer", namespace, owned.Name)

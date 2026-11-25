@@ -266,7 +266,7 @@ var _ = ginkgo.Describe("BGP: When default podNetwork is advertised", feature.Ro
 
 		// These cases share cluster state and run in the sequential no-overlay lane.
 		// Mark them Serial if the lane enables parallel execution.
-		ginkgo.It("applies DC-wide SNAT exemptions as the ConfigMap changes", feature.DCWideOverlaySNATExemptions, feature.NoOverlay, func() {
+		ginkgo.It("applies DC-wide SNAT exemptions as the ConfigMap changes", feature.DCWideOverlaySNATExemptions, feature.NoOverlay, feature.NetworkSegmentation, func() {
 			testDCWideOverlaySNATExemptions(f, clientPod, serverContainerIPs, "updates")
 		})
 
@@ -278,7 +278,7 @@ var _ = ginkgo.Describe("BGP: When default podNetwork is advertised", feature.Ro
 				}
 			})
 
-			ginkgo.DescribeTable("initializes DC-wide SNAT exemptions when the controller starts", feature.DCWideOverlaySNATExemptions, feature.NoOverlay,
+			ginkgo.DescribeTable("initializes DC-wide SNAT exemptions when the controller starts", feature.DCWideOverlaySNATExemptions, feature.NoOverlay, feature.NetworkSegmentation,
 				func(scenario string) {
 					testDCWideOverlaySNATExemptions(f, clientPod, serverContainerIPs, scenario)
 				},
