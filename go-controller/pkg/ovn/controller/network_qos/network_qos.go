@@ -14,7 +14,6 @@ import (
 	nadv1 "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/apis/k8s.cni.cncf.io/v1"
 
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -224,22 +223,23 @@ func (c *Controller) ensureNetworkQos(nqos *networkqosapi.NetworkQoS) error {
 }
 
 // canonicalizeIPBlock rebuilds cidr and except from parsed addresses because both are spliced into the OVN QoS match.
-func canonicalizeIPBlock(ipBlock *networkingv1.IPBlock) (*networkingv1.IPBlock, error) {
-	canonical := &networkingv1.IPBlock{}
+func canonicalizeIPBlock(ipBlock *networkqosapi.IPBlock) (*networkqosapi.IPBlock, error) {
+	canonical := &networkqosapi.IPBlock{}
 	// an empty cidr matches any destination and except is ignored
 	if ipBlock.CIDR == "" {
 		return canonical, nil
 	}
-	var err error
-	if canonical.CIDR, err = canonicalIPOrCIDR(ipBlock.CIDR); err != nil {
+	cidr, err := canonicalIPOrCIDR(string(ipBlock.CIDR))
+	if err != nil {
 		return nil, fmt.Errorf("invalid cidr: %w", err)
 	}
+	canonical.CIDR = networkqosapi.CIDR(cidr)
 	for _, except := range ipBlock.Except {
-		canonicalExcept, err := canonicalIPOrCIDR(except)
+		canonicalExcept, err := canonicalIPOrCIDR(string(except))
 		if err != nil {
 			return nil, fmt.Errorf("invalid except entry: %w", err)
 		}
-		canonical.Except = append(canonical.Except, canonicalExcept)
+		canonical.Except = append(canonical.Except, networkqosapi.CIDR(canonicalExcept))
 	}
 	return canonical, nil
 }
