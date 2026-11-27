@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	networkqosv1alpha1 "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/crd/networkqos/v1alpha1"
+	crdtypes "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/crd/types"
 )
 
 var _ = Describe("NetworkQoS CRD", func() {
@@ -37,7 +38,9 @@ var _ = Describe("NetworkQoS CRD", func() {
 		return &networkqosv1alpha1.NetworkQoS{
 			ObjectMeta: metav1.ObjectMeta{GenerateName: "test-classifier-", Namespace: "default"},
 			Spec: networkqosv1alpha1.Spec{
-				Priority: 10,
+				// networkSelectors is required downstream
+				NetworkSelectors: crdtypes.NetworkSelectors{{NetworkSelectionType: crdtypes.DefaultNetwork}},
+				Priority:         10,
 				Egress: []networkqosv1alpha1.Rule{{
 					DSCP:       10,
 					Bandwidth:  networkqosv1alpha1.Bandwidth{Rate: 1, Burst: 1},

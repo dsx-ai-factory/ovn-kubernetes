@@ -618,6 +618,8 @@ metadata:
   namespace: %s
   name: %s
 spec:
+  networkSelectors:
+  - networkSelectionType: DefaultNetwork
   podSelector:
     matchLabels:
       component: nqos-test-src
