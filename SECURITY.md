@@ -74,6 +74,11 @@ isolation and policy, holds cluster-scoped Kubernetes RBAC, runs privileged
 hostNetwork node agents, and handles network identity, certificates, and
 policy state in downstream clusters.
 
+### Node identity support
+
+`ovnkube-identity` is disabled and unsupported in this NVIDIA release. Support
+is planned for a future release.
+
 ### Key components and interfaces
 
 | Component | Path / binary | Role |
@@ -94,11 +99,9 @@ policy state in downstream clusters.
 ### Trust boundaries
 
 1. **Kubernetes API server** — primary control-plane trust boundary. Controllers
-   authenticate with ServiceAccount tokens or per-node client certificates
-   (`StartNodeCertificateManager` in `go-controller/pkg/util/kube.go`).
-2. **Admission webhooks** (`ovnkube-identity` over TLS, port 9443 in the shipped
-   chart) — enforce that only authorized node identities can mutate OVN-related
-   annotations on `nodes/status` and `pods/status`.
+   authenticate with the Kubernetes credentials configured for their deployment.
+2. **Kubernetes admission policies** — protect selected controller-owned
+   annotations independently of `ovnkube-identity`.
 3. **OVN northbound / southbound databases** — libovsdb clients in
    ovnkube-controller write logical network state; compromise of NB/SB or the
    connecting channel yields cluster-wide dataplane control.
@@ -123,24 +126,17 @@ policy state in downstream clusters.
 The following scenarios represent the primary security concerns for this project
 (including auxiliary and support code), ordered by severity and likelihood:
 
-1. **Compromise of privileged node agents:** An attacker who can run code in
-   `ovnkube-node` or `ovs-node` pods, or who exploits a vulnerability in those
-   processes, inherits `hostNetwork`, `privileged` / `NET_ADMIN`, and broad
+1. **Compromise of privileged worker-host agents:** An attacker who gains
+   code execution in an `ovnkube-node` or `ovs-node` pod on a worker host
+   inherits `hostNetwork`, `privileged` / `NET_ADMIN`, and broad
    hostPath mounts declared in
-   `charts/ovn-kubernetes/charts/{ovs-node,ovnkube-single-node-zone,ovnkube-single-node-zone-dpu,ovnkube-node-dpu-host}/templates/daemonset.yaml`.
+   `charts/ovn-kubernetes/charts/{ovs-node,ovnkube-single-node-zone,ovnkube-node-dpu-host}/templates/daemonset.yaml`.
    This enables host takeover, traffic interception, or persistent OVS/OVN
    reconfiguration.
 
-2. **Admission webhook or CSR approver abuse (`ovnkube-identity`):** Bypass or
-   misconfiguration of `pkg/ovnwebhook` node/pod admission, or overly permissive
-   CSR acceptance conditions in `pkg/csrapprover`, could let a non-node principal
-   set OVN IP/chassis/zone annotations or obtain node-equivalent client
-   certificates, undermining per-node network identity. The chart template
-   `charts/ovn-kubernetes/charts/ovnkube-identity/templates/webhook.yaml`
-   generates a self-signed CA and certificate that are **not renewed** and are
-   documented as development-only, and it notes that validating the `/status`
-   subresource does not stop other principals from changing the same annotations
-   through the parent resource.
+2. **Admission policy bypass:** Missing or misconfigured Kubernetes admission
+   policies can allow unauthorized changes to controller-owned annotations
+   that record network allocations and identifiers.
 
 3. **OVN NB/SB or OVS control-channel compromise:** Unauthorized write access to
    the OVN databases, or to the libovsdb sessions used by ovnkube-controller and
@@ -149,14 +145,9 @@ The following scenarios represent the primary security concerns for this project
    EgressFirewall isolation cluster-wide.
 
 4. **Credential exposure and over-privileged Kubernetes RBAC escalation:**
-   ClusterRoles in `charts/ovn-kubernetes/templates/rbac-ovnkube-node.yaml`,
-   `charts/ovn-kubernetes/charts/ovnkube-control-plane/templates/rbac-ovnkube-cluster-manager.yaml`,
-   and `charts/ovn-kubernetes/charts/ovnkube-identity/templates/rbac-ovnkube-identity.yaml`
-   grant broad watch/patch/update on core and `k8s.ovn.org` resources, plus CSR
-   create and approve paths, bound to the `system:ovn-nodes` group. Theft of
-   these ServiceAccount tokens or a node client certificate — via
-   a mounted volume, a log leak, or a compromised node agent — enables
-   cluster-wide network reconfiguration and further privilege escalation.
+   OVN-Kubernetes credentials on worker hosts can have cluster-scoped write
+   access to core and `k8s.ovn.org` resources. Exposure of these credentials
+   can allow changes to networking state on other workers.
    Credentials supplied to the chart compound this:
    `charts/ovn-kubernetes/templates/ovnkube-setup.yaml`
    writes the optional `k8sToken` and `k8sCACertData` values into the `ovn-config`
@@ -227,13 +218,8 @@ The following scenarios represent the primary security concerns for this project
 - **Kubernetes API authentication and authorization are correctly configured.**
   Controllers trust objects and SubjectAccessReview outcomes from the API
   server; they do not independently re-authenticate end users.
-- **Admission webhooks remain registered and reachable.** NetworkPolicy,
-  webhook configuration, or `failurePolicy` changes that disable
-  `ovnkube-identity` weaken annotation and identity guarantees.
-- **Chart-generated webhook certificates are not used as-is in production.**
-  The shipped Helm template issues a self-signed, non-renewing CA and
-  certificate for development; production deployments must supply managed,
-  renewable TLS material.
+- **Kubernetes admission policies and their bindings remain in place.** They
+  restrict who can write protected controller-owned state.
 - **CNI socket filesystem permissions hold.** The design assumes the Unix
   domain socket and its directory remain root-owned with mode `0700` and are
   not shared with untrusted workloads.
@@ -286,10 +272,12 @@ The following scenarios represent the primary security concerns for this project
 
 - **Cluster operators** are fully trusted to deploy Helm values, RBAC, and
   network underlay controls.
-- **`ovnkube-identity` and the CSR approver** are trusted to gate node client
-  certificate issuance and annotation mutations for OVN node identities.
-- **Per-node `ovnkube-node` identity** is trusted only for the annotations and
-  resources scoped to that node, and only while the webhooks are active.
+- **The DPU domain is trusted in split deployments.** The threat model assumes
+  credentials held exclusively within that domain remain under the control of
+  trusted DPU components.
+- **Worker-host credentials remain in scope.** This includes exposure and
+  misuse of OVN-Kubernetes API credentials available on a worker host in a
+  split DPU deployment.
 - **Workload pods are untrusted from a networking perspective.** Isolation
   depends on OVN ACL translation of NetworkPolicy, ANP/BANP, and the Egress*
   CRDs, plus correct CNI plumbing.
@@ -307,7 +295,7 @@ charts have no separate security policy.
 - Deployed inside Kubernetes via the Helm charts under `charts/ovn-kubernetes`,
   with `hostNetwork: true` for node and control-plane networking components.
   Which components are installed is selected by the chart's `tags` values
-  (`ovs-node`, `ovnkube-crds`, `ovnkube-identity`, `ovnkube-control-plane`,
+  (`ovs-node`, `ovnkube-crds`, `ovnkube-control-plane`,
   `ovnkube-node-dpu-host`, and the single-node-zone variants).
 - Helm install and upgrade are performed by privileged automation or cluster
   operators with authority to create ClusterRoles, CRDs, and privileged
@@ -327,10 +315,9 @@ charts have no separate security policy.
 - Vulnerabilities solely in upstream Kubernetes, container runtimes, OVN/OVS
   binaries, frr-k8s/FRR, or the physical underlay that are not reachable through
   ovn-kubernetes code paths.
-- Misconfiguration that intentionally disables webhooks, runs the chart's
-  development self-signed webhook certificates in production, or exposes
-  metrics and pprof cluster-wide without mitigation — these are operator risks
-  called out above.
+- Theft or misuse of credentials held exclusively in the trusted DPU domain.
+- Operator overrides that bypass admission controls or expose metrics and pprof
+  cluster-wide without mitigation.
 - Denial-of-service against the Kubernetes API server or etcd itself.
 - Social engineering or physical access to nodes.
 
