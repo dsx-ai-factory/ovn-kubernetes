@@ -26,6 +26,7 @@ readonly PAGES=(
   "egressip:egress-ip-api-spec.md"
   "egressqos:egress-qos-api-spec.md"
   "egressservice:egress-service-api-spec.md"
+  "networkqos:network-qos-api-spec.md"
   "routeadvertisements:routeadvertisements-api-spec.md"
   "types:networkselectors-api-spec.md"
   "uplink:uplink-api-spec.md"
