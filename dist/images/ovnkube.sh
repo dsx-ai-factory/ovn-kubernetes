@@ -3474,19 +3474,22 @@ cleanup-ovn-node() {
   done
 
   echo "=============== time: $(date +%d-%m-%H:%M:%S:%N) cleanup-ovn-node --cleanup-node"
-  local cleanup_api_args=("--k8s-token=${k8s_token}" "--k8s-apiserver=${K8S_APISERVER}" "--k8s-cacert=${k8s_cacert}")
-  if [[ ${ovnkube_node_mode} == "dpu" && ${ovnk8s_insecure_skip_tls_verify} == "true" ]]; then
-    # No CA certificate is available to verify the DPU host cluster with, so pass none.
-    cleanup_api_args=("--k8s-apiserver=${K8S_APISERVER}" "--k8s-insecure-skip-tls-verify")
+  local cleanup_api_args=("--k8s-apiserver=${K8S_APISERVER}")
+  if [[ ${ovnkube_node_mode} == "dpu" ]]; then
     if [[ -n ${K8S_TOKEN_FILE:-} ]]; then
       cleanup_api_args+=("--k8s-token-file=${K8S_TOKEN_FILE}")
     else
-      cleanup_api_args+=("--k8s-token=${k8s_token}")
+      cleanup_api_args+=("--k8s-token=${K8S_TOKEN:-${k8s_token}}")
     fi
-  elif [[ ${ovnkube_node_mode} == "dpu" && -n ${K8S_TOKEN_FILE:-} ]]; then
-    cleanup_api_args=("--k8s-token-file=${K8S_TOKEN_FILE}" "--k8s-apiserver=${K8S_APISERVER}")
-    [[ -n ${K8S_CACERT_DATA:-} ]] && cleanup_api_args+=("--k8s-cacert-data=${K8S_CACERT_DATA}")
-    [[ -n ${K8S_CACERT:-} ]] && cleanup_api_args+=("--k8s-cacert=${K8S_CACERT}")
+    if [[ ${ovnk8s_insecure_skip_tls_verify} == "true" ]]; then
+      cleanup_api_args+=("--k8s-insecure-skip-tls-verify")
+    elif [[ -n ${K8S_CACERT:-} ]]; then
+      cleanup_api_args+=("--k8s-cacert=${K8S_CACERT}")
+    elif [[ -n ${K8S_CACERT_DATA:-} ]]; then
+      cleanup_api_args+=("--k8s-cacert-data=${K8S_CACERT_DATA}")
+    fi
+  else
+    cleanup_api_args+=("--k8s-token=${k8s_token}" "--k8s-cacert=${k8s_cacert}")
   fi
   /usr/bin/ovnkube --cleanup-node "${K8S_NODE}" --gateway-mode=${ovn_gateway_mode} ${ovn_gateway_opts} \
     ${ovn_instance_opts} \

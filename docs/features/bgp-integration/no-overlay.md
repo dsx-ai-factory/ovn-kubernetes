@@ -142,8 +142,9 @@ global:
 ```
 
 The chart does not create the ConfigMap. Changes to this ConfigMap are applied
-automatically. Existing OVN node RBAC already grants ConfigMap read/watch
-access; this feature adds no read Role or binding.
+automatically. The full-mode node already has ConfigMap read access. On a DPU
+host cluster, enabling the feature binds the namespace's ConfigMap reader Role
+to the `ovn-node-dpu` service account.
 The namespace `global.namespace` must match the controller's `ovn-config-namespace`.
 
 A ValidatingAdmissionPolicy and binding protect creation, updates (including

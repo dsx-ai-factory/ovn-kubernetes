@@ -62,8 +62,9 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml . | nindent 12 }}
       {{- end }}
-      serviceAccountName: ovn-node-dpu-host
-      automountServiceAccountToken: true
+      # The agent authenticates to the host API using K8S_TOKEN or K8S_TOKEN_FILE.
+      serviceAccountName: ovn-node-dpu
+      automountServiceAccountToken: false
       hostNetwork: true
       dnsPolicy: Default
       priorityClassName: "system-node-critical"

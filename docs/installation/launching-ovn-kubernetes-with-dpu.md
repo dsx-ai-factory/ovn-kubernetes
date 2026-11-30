@@ -66,19 +66,30 @@ helm install ovn-kubernetes . -f values-single-node-zone.yaml
 
 ## Generating credentials for accessing this cluster from DPU
 
-After deploying the CNI, create a secret in this cluster for service account ovnkube-node by applying the following
+With service-account authentication, the DPU agent uses a token for
+`ovn-node-dpu` in the **host cluster**. The host chart binds this account to the
+DPU ClusterRole and the namespace Role for DPU health leases. When upgrading
+from the shared `ovn-node` account, replace the token supplied to the DPU
+deployment with one issued for `ovn-node-dpu`.
+
+After deploying the host chart, create the token Secret in the host cluster.
+
 ```yaml
 apiVersion: v1
 kind: Secret
 metadata:
- name: ovnkube-node-sa-for-dpu
+ name: ovn-node-dpu-sa-token
  namespace: ovn-kubernetes
  annotations:
-   kubernetes.io/service-account.name: ovnkube-node
+   kubernetes.io/service-account.name: ovn-node-dpu
 type: kubernetes.io/service-account-token
 ```
 
 Get the value of ca.crt and token, which will be used in the DPU cluster. The token should be base64 decoded, but the encoded ca.crt should be used as is.
+
+The DPU DaemonSet uses the `ovn-node-dpu` account in the **DPU cluster** for
+image pulls. It authenticates to the host API with `K8S_TOKEN` or
+`K8S_TOKEN_FILE`, with local service-account token automounting disabled.
 
 ## K8s Settings on DPU
 
@@ -169,13 +180,12 @@ global:
 
 The following DPU Host cluster related information must be provided.
 ```yaml
-global:
-  dpuHostClusterK8sAPIServer: "https://172.25.0.2:6443"    # Endpoint of DPU Host cluster's K8s API server
-  dpuHostClusterK8sToken: ""                               # DPU Host cluster's K8s Access Token base64 decoded
-  dpuHostClusterK8sCACertData: ""                          # DPU Host cluster's encoded K8s Access Certs Data
-  dpuHostClusterNetworkCIDR: "10.244.0.0/16/24"            # DPU Host cluster's Network CIDR
-  dpuHostClusterServiceCIDR: "10.96.0.0/16"                # DPU Host cluster's Service CIDR
-  mtu: "1400"                                              # MTU of network interface in K8s pod
+k8sAPIServer: "https://172.25.0.2:6443"
+k8sToken: ""       # Decoded token for ovn-node-dpu in the host cluster
+k8sCACertData: ""  # Base64-encoded CA certificate for the host API server
+podNetwork: "10.244.0.0/16/24"
+serviceNetwork: "10.96.0.0/16"
+mtu: 1400
 ```
 
 ovn-kubernetes image to be used in the containers should be provided in the dpuImage section. It should be built for arm64 architecture.
