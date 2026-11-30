@@ -280,6 +280,8 @@ github.com/k8snetworkplumbingwg/sriovnet
 github.com/k8snetworkplumbingwg/sriovnet/pkg/utils/docacaps
 github.com/k8snetworkplumbingwg/sriovnet/pkg/utils/filesystem
 github.com/k8snetworkplumbingwg/sriovnet/pkg/utils/netlinkops
+# github.com/klauspost/compress v1.20.4
+## explicit; go 1.25
 # github.com/leodido/go-urn v1.5.0
 ## explicit; go 1.24.0
 github.com/leodido/go-urn
