@@ -300,6 +300,13 @@ charts have no separate security policy.
 - Helm install and upgrade are performed by privileged automation or cluster
   operators with authority to create ClusterRoles, CRDs, and privileged
   DaemonSets.
+- **NAD and CUDN management is restricted in managed deployments.** Only
+  cluster administrators and trusted provisioning or control-plane
+  components can create, modify, or delete NetworkAttachmentDefinitions
+  (NADs) and ClusterUserDefinedNetworks (CUDNs). Tenants use the managed
+  launch layer, which chooses CUDN names. OVN-Kubernetes worker
+  credentials, including DPU-host credentials, have at most read-only
+  access to NADs and CUDNs.
 - Default charts grant elevated Linux capabilities on the nodes that run the
   CNI; those nodes should be treated as part of the cluster's trusted computing
   base.
