@@ -64,18 +64,16 @@ func (nc *UserDefinedLocalnetNodeNetworkController) Start(_ context.Context) err
 // Stop gracefully stops the controller
 func (nc *UserDefinedLocalnetNodeNetworkController) Stop() {
 	nc.UserDefinedNodeNetworkController.Stop()
-
-	if config.OvnKubeNode.Mode != types.NodeModeDPUHost {
-		err := nc.updateLocalnetOvnBridgeMapping(false)
-		if err != nil {
-			klog.Error(err.Error())
-		}
-	}
 }
 
 // Cleanup cleans up node entities for the given secondary network
 func (nc *UserDefinedLocalnetNodeNetworkController) Cleanup(_ context.Context) error {
-	return nil
+	// Stop also runs during process shutdown. Preserve the mapping until the
+	// network is deleted so ovn-controller keeps its localnet patch ports.
+	if config.OvnKubeNode.Mode == types.NodeModeDPUHost {
+		return nil
+	}
+	return nc.updateLocalnetOvnBridgeMapping(false)
 }
 
 var ovsMutex = sync.Mutex{}
@@ -162,7 +160,7 @@ func (nc *UserDefinedLocalnetNodeNetworkController) updateLocalnetOvnBridgeMappi
 		nc.bridgeName = bridgeName
 	} else if nc.bridgeName == "" {
 		// If this node never selected a bridge for this network, the mapping was
-		// not managed by this controller and should not be removed on stop.
+		// not managed by this controller and should not be removed on cleanup.
 		klog.V(5).Infof("Skip removing bridge mapping for localnet network %s on node %s: not managed by this controller", nc.GetNetworkName(), nc.name)
 		return nil
 	}
@@ -200,6 +198,14 @@ func (nc *UserDefinedLocalnetNodeNetworkController) updateLocalnetOvnBridgeMappi
 	}
 
 	if len(bridgeMap) == 0 {
+		// ovs-vsctl rejects an empty map value, so the key has to be removed
+		// rather than set. Returning here without touching OVS would leave the
+		// deleted network's mapping in place and keep ovn-controller's localnet
+		// patch port alive.
+		if _, stderr, err = util.RunOVSVsctl("remove", "Open_vSwitch", ".", "external_ids",
+			"ovn-bridge-mappings"); err != nil {
+			return fmt.Errorf("failed to remove ovn-bridge-mappings, stderr:%s (%v)", stderr, err)
+		}
 		return nil
 	}
 

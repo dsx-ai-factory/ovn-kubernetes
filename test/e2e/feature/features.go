@@ -49,6 +49,8 @@ var (
 	NetworkConnect                = New("NetworkConnect")
 	Metrics                       = New("Metrics")
 	MACSecurity                   = New("MACSecurity")
+	// DCWideOverlaySNATExemptions identifies cases documented in docs/features/bgp-integration/no-overlay.md.
+	DCWideOverlaySNATExemptions = New("DCWideOverlaySNATExemptions")
 )
 
 func New(name string) ginkgo.Labels {

@@ -8,8 +8,32 @@
 
 Package v1 contains API Schema definitions for the network v1 API group
 
+### Resource Types
+- [EgressFirewall](#egressfirewall)
 
 
+
+#### EgressFirewall
+
+
+
+EgressFirewall describes the current egress firewall for a Namespace.
+Traffic from a pod to an IP address outside the cluster will be checked against
+each EgressFirewallRule in the pod's namespace's EgressFirewall, in
+order. If no rule matches (or no EgressFirewall is present) then the traffic
+will be allowed by default.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `k8s.ovn.org/v1` | | |
+| `kind` _string_ | `EgressFirewall` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `spec` _[EgressFirewallSpec](#egressfirewallspec)_ | Specification of the desired behavior of EgressFirewall. |  |  |
+| `status` _[EgressFirewallStatus](#egressfirewallstatus)_ | Observed status of EgressFirewall |  | Optional: {} <br /> |
 
 
 #### EgressFirewallDestination
@@ -29,7 +53,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `cidrSelector` _string_ | cidrSelector is the CIDR range to allow/deny traffic to. If this is set, dnsName and nodeSelector must be unset. |  |  |
 | `dnsName` _string_ | dnsName is the domain name to allow/deny traffic to. If this is set, cidrSelector and nodeSelector must be unset.<br />For a wildcard DNS name, the '*' will match only one label. Additionally, only a single '*' can be<br />used at the beginning of the wildcard DNS name. For example, '*.example.com' will match 'sub1.example.com'<br />but won't match 'sub2.sub1.example.com'. |  | Pattern: `^(\*\.)?([A-Za-z0-9-]+\.)*[A-Za-z0-9-]+\.?$` <br /> |
-| `nodeSelector` _[LabelSelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#labelselector-v1-meta)_ | nodeSelector will allow/deny traffic to the Kubernetes node IP of selected nodes. If this is set,<br />cidrSelector and DNSName must be unset. |  | Optional: \{\} <br /> |
+| `nodeSelector` _[LabelSelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#labelselector-v1-meta)_ | nodeSelector will allow/deny traffic to the Kubernetes node IP of selected nodes. If this is set,<br />cidrSelector and DNSName must be unset. |  | Optional: {} <br /> |
 
 
 #### EgressFirewallPort
@@ -63,7 +87,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `type` _[EgressFirewallRuleType](#egressfirewallruletype)_ | type marks this as an "Allow" or "Deny" rule |  | Pattern: `^Allow\|Deny$` <br /> |
-| `ports` _[EgressFirewallPort](#egressfirewallport) array_ | ports specify what ports and protocols the rule applies to |  | Optional: \{\} <br /> |
+| `ports` _[EgressFirewallPort](#egressfirewallport) array_ | ports specify what ports and protocols the rule applies to |  | Optional: {} <br /> |
 | `to` _[EgressFirewallDestination](#egressfirewalldestination)_ | to is the target that traffic is allowed/denied to |  | MaxProperties: 1 <br />MinProperties: 1 <br /> |
 
 
@@ -114,7 +138,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `status` _string_ |  |  | Optional: \{\} <br /> |
-| `messages` _string array_ |  |  | Optional: \{\} <br /> |
+| `status` _string_ |  |  | Optional: {} <br /> |
+| `messages` _string array_ |  |  | Optional: {} <br /> |
 
 

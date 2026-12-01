@@ -3,18 +3,24 @@
 
 # Default values for ovn-k8s-observability.
 
+tags:
+  # -- Enable the alert-rule subchart
+  alert-rule: true
+  # -- Enable the dashboard subchart
+  dashboard: true
+
 global:
   # -- Namespace where the OVN Kubernetes workloads run
   ovnkubeNamespace: ovn-kubernetes
+  # -- Prometheus label identifying a cluster. Preserved by the alert rule aggregations and vector matches, and used by
+  # the Grafana cluster variable and panel selectors. Must be non-empty and a valid Prometheus label name.
+  clusterLabel: cluster
 
 dashboard:
   # -- Namespace for GrafanaDashboard resources
   namespace: ovn-kubernetes
-  clusterLabel:
-    # -- Prometheus label used by the cluster variable and panel selectors
-    label: cluster
-    # -- PromQL series selector used to discover cluster-label values
-    discoveryMetric: up{job="ovnkube-node"}
+  # -- PromQL series selector used to discover the values of the cluster variable (the label is `global.clusterLabel`)
+  clusterDiscoveryMetric: up{job="ovnkube-node"}
   processMetrics:
     # -- Host OVS process metric source: process_exporter or otel_process_scraper
     profile: otel_process_scraper
@@ -49,10 +55,14 @@ alert-rule:
       # -- Alert on non-offloaded traffic
       enable: false
       # -- PromQL matcher for non-offloaded traffic alerts
-      filter: 'interface=~"^pf[0|1]vf[0-9]+$"'
+      filter: 'interface=~"^pf[01]vf[0-9]+$"'
     ovsNoOffloadIntraNodeBytes:
       # -- Alert on non-offloaded traffic through intra-node ports
       enable: false
+      # -- Required when `enable` is true; rendering fails while it is empty. PromQL matcher selecting the
+      # intra-node ports, for example `interface=~"^enp.*_[0-9]+$", port=~".*_app.*"`. The right
+      # pattern depends on the deployment, so there is no default.
+      filter: ""
     ovsBridgeFlowsTooHighGPUNodes:
       # -- Alert on high OVS bridge flow counts on GPU nodes
       enable: false
@@ -65,14 +75,15 @@ alert-rule:
       # -- Flow-count threshold for `ovsBridgeFlowsTotalTooHigh`
       threshold: 200000
     ovsNoIngressFilter:
-      # CSC and DH clusters run in PV mode; their uplinks (for example, ens1np0) and
+      # In PV mode, uplinks (for example, ens1np0) and
       # pod veth interfaces do not use hardware offload, so these alerts are not applicable
       # to these clusters.
-      # For the DPF cluster, interface name is used to filter the interfaces that support
+      # Otherwise, interface name is used to filter the interfaces that support
       # hardware offloading.
       # -- Alert when ingress policing is missing on offload-capable interfaces
       enable: false
       # -- PromQL matcher for uplink interfaces
+      # @default -- `interface=~"^p[01]$\|^pf[01]hpf$"`
       uplinkFilter: 'interface=~"^p[01]$|^pf[01]hpf$"'
       # -- PromQL matcher for pod interfaces
       podInterfaceFilter: 'interface=~"^pf[01]vf[0-9]+$"'
@@ -87,6 +98,8 @@ alert-rule:
 monitoring:
   # -- Namespace for ServiceMonitor resources
   namespace: ovn-kubernetes
+  # -- Service port name scraped for ovnkube-node metrics
+  metricsPortName: ovnkube-node-metrics
   serviceMonitorSelectorLabels:
     # -- Labels Prometheus uses to select ServiceMonitors
     release: prometheus

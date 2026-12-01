@@ -89,10 +89,6 @@ spec:
         image: {{ include "ovn-kubernetes.generateContainerImageString" (dict "image" .Values.ovnkubeSingleNodeZoneNbdb.image "Values" $.Values) }}
         imagePullPolicy: "IfNotPresent"
         command: ["/root/ovnkube.sh", "local-nb-ovsdb"]
-        securityContext:
-          runAsUser: 0
-          capabilities:
-            add: ["NET_ADMIN"]
         terminationMessagePolicy: FallbackToLogsOnError
         volumeMounts:
         # ovn db is stored in the pod in /etc/openvswitch
@@ -101,6 +97,8 @@ spec:
         - mountPath: /etc/openvswitch/
           name: host-var-lib-ovs
         - mountPath: /etc/ovn/
+          name: host-var-lib-ovs
+        - mountPath: /var/lib/ovn/
           name: host-var-lib-ovs
         - mountPath: /var/log/openvswitch/
           name: host-var-log-ovs
@@ -157,10 +155,6 @@ spec:
         image: {{ include "ovn-kubernetes.generateContainerImageString" (dict "image" .Values.ovnkubeSingleNodeZoneSbdb.image "Values" $.Values) }}
         imagePullPolicy: "IfNotPresent"
         command: ["/root/ovnkube.sh", "local-sb-ovsdb"]
-        securityContext:
-          runAsUser: 0
-          capabilities:
-            add: ["NET_ADMIN"]
         terminationMessagePolicy: FallbackToLogsOnError
         volumeMounts:
         # ovn db is stored in the pod in /etc/openvswitch
@@ -169,6 +163,8 @@ spec:
         - mountPath: /etc/openvswitch/
           name: host-var-lib-ovs
         - mountPath: /etc/ovn/
+          name: host-var-lib-ovs
+        - mountPath: /var/lib/ovn/
           name: host-var-lib-ovs
         - mountPath: /var/log/openvswitch/
           name: host-var-log-ovs
@@ -610,6 +606,10 @@ spec:
         {{- with include "ovn-kubernetes.getClusterDefaultNad" . }}
         - name: OVNKUBE_CLUSTER_DEFAULT_NAD
           value: {{ . }}
+        {{- end }}
+        {{- with .Values.secureManagementPort }}
+        - name: OVNKUBE_SECURE_MGMT_PORT
+          value: {{ . | quote }}
         {{- end }}
         - name: COREDNS_CLUSTER_IP
           value: {{ include "ovn-kubernetes.corednsClusterIP" (dict "Values" $.Values) }}

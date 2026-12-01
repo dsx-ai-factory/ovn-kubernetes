@@ -53,7 +53,7 @@ func TransactAndCheckWithContext(ctx context.Context, c client.Client, ops []ovs
 		return []ovsdb.OperationResult{{}}, nil
 	}
 
-	klog.V(5).Infof("Configuring OVN: %+v", ops)
+	klog.V(6).Infof("Configuring OVN: %+v", ops)
 
 	db := c.Schema().Name
 	metricTxnOps.WithLabelValues(db).Observe(float64(len(ops)))
