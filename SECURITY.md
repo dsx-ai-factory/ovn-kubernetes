@@ -105,8 +105,8 @@ is planned for a future release.
 3. **OVN northbound / southbound databases** — libovsdb clients in
    ovnkube-controller write logical network state; compromise of NB/SB or the
    connecting channel yields cluster-wide dataplane control.
-4. **Node host / OVS** — `ovnkube-node` and `ovs-node` run with `hostNetwork`
-   and elevated capabilities (`privileged` / `NET_ADMIN`) to manage bridges,
+4. **Node host / OVS** — `ovnkube-node` runs with `hostNetwork` and
+   elevated capabilities (`privileged` / `NET_ADMIN`) to manage bridges,
    nftables/iptables, VRFs, routes, and encapsulation.
 5. **CNI Unix domain socket** — private root-owned HTTP API between the CNI shim
    and `ovnkube-node` (`go-controller/pkg/cni/cniserver*.go`); not a public API.
@@ -127,10 +127,10 @@ The following scenarios represent the primary security concerns for this project
 (including auxiliary and support code), ordered by severity and likelihood:
 
 1. **Compromise of privileged worker-host agents:** An attacker who gains
-   code execution in an `ovnkube-node` or `ovs-node` pod on a worker host
-   inherits `hostNetwork`, `privileged` / `NET_ADMIN`, and broad
-   hostPath mounts declared in
-   `charts/ovn-kubernetes/charts/{ovs-node,ovnkube-single-node-zone,ovnkube-node-dpu-host}/templates/daemonset.yaml`.
+   code execution in an `ovnkube-node` pod on a worker host inherits
+   `hostNetwork`, `privileged` / `NET_ADMIN`, and broad hostPath mounts
+   declared in the `ovnkube-single-node-zone` and `ovnkube-node-dpu-host`
+   DaemonSets.
    This enables host takeover, traffic interception, or persistent OVS/OVN
    reconfiguration.
 
@@ -148,13 +148,12 @@ The following scenarios represent the primary security concerns for this project
    OVN-Kubernetes credentials on worker hosts can have cluster-scoped write
    access to core and `k8s.ovn.org` resources. Exposure of these credentials
    can allow changes to networking state on other workers.
-   Credentials supplied to the chart compound this:
-   `charts/ovn-kubernetes/templates/ovnkube-setup.yaml`
-   writes the optional `k8sToken` and `k8sCACertData` values into the `ovn-config`
-   **ConfigMap** rather than a Secret, so they are unencrypted at rest and
-   readable by anyone holding `get configmaps` in that namespace, and the same
-   template renders a `kubernetes.io/dockerconfigjson` Secret from
-   `global.dockerConfigSecret`.
+   The Helm template `charts/ovn-kubernetes/templates/ovnkube-setup.yaml`
+   stores optional `k8sToken` and `k8sCACertData` values in the
+   `ovn-config` ConfigMap. Anyone with permission to read that ConfigMap
+   can read the token. A future chart update should move both fields out
+   of `ovn-config`. The same template renders a
+   `kubernetes.io/dockerconfigjson` Secret from `global.dockerConfigSecret`.
 
 5. **Route advertisement and no-overlay dataplane exposure:** The controllers in
    `pkg/clustermanager/routeadvertisements`, `pkg/clustermanager/managedbgp`, and
@@ -295,8 +294,10 @@ charts have no separate security policy.
 - Deployed inside Kubernetes via the Helm charts under `charts/ovn-kubernetes`,
   with `hostNetwork: true` for node and control-plane networking components.
   Which components are installed is selected by the chart's `tags` values
-  (`ovs-node`, `ovnkube-crds`, `ovnkube-control-plane`,
+  (`ovnkube-crds`, `ovnkube-control-plane`,
   `ovnkube-node-dpu-host`, and the single-node-zone variants).
+- The optional `ovs-node` DaemonSet is for initial CNI evaluation on
+  non-production test rigs or KinD clusters.
 - Helm install and upgrade are performed by privileged automation or cluster
   operators with authority to create ClusterRoles, CRDs, and privileged
   DaemonSets.
