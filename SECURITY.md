@@ -76,8 +76,13 @@ policy state in downstream clusters.
 
 ### Node identity support
 
-`ovnkube-identity` is disabled and unsupported in this NVIDIA release. Support
-is planned for a future release.
+- **Non-DPU deployments** require `ovnkube-identity`. Set
+  `global.enableOvnKubeIdentity: true` and `tags.ovnkube-identity: true`
+  in the OVN-Kubernetes Helm values to enable per-node API credentials
+  and install the identity admission controls.
+- **Split DPU deployments** run with `ovnkube-identity` disabled.
+  Support for node identity in split DPU deployments is planned for a
+  future release.
 
 ### Key components and interfaces
 
