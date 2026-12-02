@@ -301,6 +301,8 @@ spec:
               value: {{ hasKey .Values.global "enableOvnKubeIdentity" | ternary .Values.global.enableOvnKubeIdentity false | quote }}
             - name: OVN_MULTI_NETWORK_ENABLE
               value: "true"
+            - name: OVN_DISABLE_KUBEVIRT_LIVE_MIGRATION
+              value: {{ default "" .Values.global.disableKubevirtLiveMigration | quote }}
             - name: OVN_HOST_NETWORK_NAMESPACE
               valueFrom:
                 configMapKeyRef:

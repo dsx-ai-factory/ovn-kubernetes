@@ -153,6 +153,8 @@ spec:
               fieldPath: metadata.uid
         - name: OVN_HYBRID_OVERLAY_ENABLE
           value: {{ hasKey .Values.global "enableHybridOverlay" | ternary .Values.global.enableHybridOverlay false | quote }}
+        - name: OVN_DISABLE_KUBEVIRT_LIVE_MIGRATION
+          value: {{ default "" .Values.global.disableKubevirtLiveMigration | quote }}
         - name: OVN_HYBRID_OVERLAY_NET_CIDR
           value: ""
         - name: OVN_ADMIN_NETWORK_POLICY_ENABLE

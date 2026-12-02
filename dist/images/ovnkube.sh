@@ -325,6 +325,8 @@ ovn_ipreservation_enable=${OVN_IPRESERVATION_ENABLE:-false}
 ovn_multi_network_enable=${OVN_MULTI_NETWORK_ENABLE:-false}
 #OVN_NETWORK_SEGMENTATION_ENABLE - enable user defined primary networks for ovn-kubernetes
 ovn_network_segmentation_enable=${OVN_NETWORK_SEGMENTATION_ENABLE:=false}
+#OVN_DISABLE_KUBEVIRT_LIVE_MIGRATION - disable KubeVirt live migration on all networks
+ovn_disable_kubevirt_live_migration=${OVN_DISABLE_KUBEVIRT_LIVE_MIGRATION:=false}
 #OVN_NETWORK_CONNECT_ENABLE - enable network connect for ovn-kubernetes
 ovn_network_connect_enable=${OVN_NETWORK_CONNECT_ENABLE:=false}
 #OVN_UPLINK_ENABLE - enable uplink for ovn-kubernetes
@@ -1170,11 +1172,17 @@ ovnkube-identity() {
       ovnkube_enable_hybrid_overlay_flag="--enable-hybrid-overlay"
     fi
 
+    disable_kubevirt_live_migration_flag=
+    if [[ ${ovn_disable_kubevirt_live_migration} == "true" ]]; then
+      disable_kubevirt_live_migration_flag="--disable-kubevirt-live-migration"
+    fi
+
     # extra-allowed-user:
     #   ovnkube-cluster-manager service account - required for multi-homing
     exec /usr/bin/ovnkube-identity  --k8s-apiserver="${K8S_APISERVER}" \
     --webhook-cert-dir="/etc/webhook-cert" \
     ${ovnkube_enable_hybrid_overlay_flag} \
+    ${disable_kubevirt_live_migration_flag} \
     --extra-allowed-user="system:serviceaccount:${ovn_kubernetes_namespace}:ovnkube-cluster-manager" \
     --loglevel="${ovnkube_loglevel}"
 
@@ -1318,6 +1326,12 @@ ovnkube-controller() {
 	  network_segmentation_enabled_flag="--enable-multi-network --enable-network-segmentation"
   fi
   echo "network_segmentation_enabled_flag=${network_segmentation_enabled_flag}"
+
+  disable_kubevirt_live_migration_flag=
+  if [[ ${ovn_disable_kubevirt_live_migration} == "true" ]]; then
+	  disable_kubevirt_live_migration_flag="--disable-kubevirt-live-migration"
+  fi
+  echo "disable_kubevirt_live_migration_flag=${disable_kubevirt_live_migration_flag}"
 
   network_connect_enabled_flag=
   if [[ ${ovn_network_connect_enable} == "true" ]]; then
@@ -1509,6 +1523,7 @@ ovnkube-controller() {
     ${multicast_enabled_flag} \
     ${multi_network_enabled_flag} \
     ${network_segmentation_enabled_flag} \
+    ${disable_kubevirt_live_migration_flag} \
     ${network_connect_enabled_flag} \
     ${nohostsubnet_label_option} \
     ${uplink_enabled_flag} \
@@ -1729,6 +1744,12 @@ ovnkube-controller-with-node() {
 	  network_segmentation_enabled_flag="--enable-multi-network --enable-network-segmentation"
   fi
   echo "network_segmentation_enabled_flag=${network_segmentation_enabled_flag}"
+
+  disable_kubevirt_live_migration_flag=
+  if [[ ${ovn_disable_kubevirt_live_migration} == "true" ]]; then
+	  disable_kubevirt_live_migration_flag="--disable-kubevirt-live-migration"
+  fi
+  echo "disable_kubevirt_live_migration_flag=${disable_kubevirt_live_migration_flag}"
 
   network_connect_enabled_flag=
   if [[ ${ovn_network_connect_enable} == "true" ]]; then
@@ -2191,6 +2212,7 @@ ovnkube-controller-with-node() {
     ${multicast_enabled_flag} \
     ${multi_network_enabled_flag} \
     ${network_segmentation_enabled_flag} \
+    ${disable_kubevirt_live_migration_flag} \
     ${network_connect_enabled_flag} \
     ${nohostsubnet_label_option} \
     ${uplink_enabled_flag} \
@@ -2390,6 +2412,12 @@ ovn-cluster-manager() {
   fi
   echo "network_segmentation_enabled_flag=${network_segmentation_enabled_flag}"
 
+  disable_kubevirt_live_migration_flag=
+  if [[ ${ovn_disable_kubevirt_live_migration} == "true" ]]; then
+	  disable_kubevirt_live_migration_flag="--disable-kubevirt-live-migration"
+  fi
+  echo "disable_kubevirt_live_migration_flag=${disable_kubevirt_live_migration_flag}"
+
   network_connect_enabled_flag=
   if [[ ${ovn_network_connect_enable} == "true" ]]; then
 	  network_connect_enabled_flag="--enable-network-connect"
@@ -2552,6 +2580,7 @@ ovn-cluster-manager() {
     ${multicast_enabled_flag} \
     ${multi_network_enabled_flag} \
     ${network_segmentation_enabled_flag} \
+    ${disable_kubevirt_live_migration_flag} \
     ${network_connect_enabled_flag} \
     ${nohostsubnet_label_option} \
     ${uplink_enabled_flag} \
@@ -2764,6 +2793,12 @@ ovn-node() {
   if [[ ${ovn_network_segmentation_enable} == "true" ]]; then
 	  network_segmentation_enabled_flag="--enable-multi-network --enable-network-segmentation"
   fi
+
+  disable_kubevirt_live_migration_flag=
+  if [[ ${ovn_disable_kubevirt_live_migration} == "true" ]]; then
+	  disable_kubevirt_live_migration_flag="--disable-kubevirt-live-migration"
+  fi
+  echo "disable_kubevirt_live_migration_flag=${disable_kubevirt_live_migration_flag}"
 
   network_connect_enabled_flag=
   if [[ ${ovn_network_connect_enable} == "true" ]]; then
@@ -3107,6 +3142,7 @@ ovn-node() {
         ${multicast_enabled_flag} \
         ${multi_network_enabled_flag} \
         ${network_segmentation_enabled_flag} \
+        ${disable_kubevirt_live_migration_flag} \
         ${network_connect_enabled_flag} \
         ${uplink_enabled_flag} \
         ${pre_conf_udn_addr_enable_flag} \
