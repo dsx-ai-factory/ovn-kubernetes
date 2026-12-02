@@ -47,6 +47,24 @@ false
 			<td>Configure to allow ICMP and ICMPv6 traffic to bypass NetworkPolicy deny rules</td>
 		</tr>
 		<tr>
+			<td>global.secureNADNames</td>
+			<td>bool</td>
+			<td><pre lang="json">
+true
+</pre>
+</td>
+			<td>Reject hand-written ovn-kubernetes NetworkAttachmentDefinitions whose network name is reserved for a ClusterUserDefinedNetwork or for a UserDefinedNetwork of another namespace. Requires the ovnkube identity webhook</td>
+		</tr>
+		<tr>
+			<td>global.disableKubevirtLiveMigration</td>
+			<td>bool</td>
+			<td><pre lang="json">
+true
+</pre>
+</td>
+			<td>Disable OVN-Kubernetes handling of KubeVirt live migration on all networks. KubeVirt can still migrate VMs, but their pods are handled as regular pods and do not keep their connectivity across a migration, and keep their addresses only when they come from an IPAMClaim (see `global.enablePersistentIPs`).</td>
+		</tr>
+		<tr>
 			<td>global.clusterDefaultNad</td>
 			<td>string</td>
 			<td><pre lang="json">
