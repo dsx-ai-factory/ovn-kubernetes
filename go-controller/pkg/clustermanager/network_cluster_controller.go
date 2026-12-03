@@ -462,7 +462,7 @@ func (ncc *networkClusterController) init() error {
 				ncc.ReconcilableNetInfo,
 				ncc.kube,
 				ncc.watchFactory,
-				ipAllocator.ForSubnet(ncc.GetNetworkName()),
+				ipAllocator,
 				ncc.recorder,
 				ncc.stopChan,
 				ncc.networkManager)
@@ -1012,8 +1012,7 @@ func (h *networkClusterControllerEventHandler) DeleteResource(obj, _ interface{}
 			return fmt.Errorf("could not cast obj of type %T to *ipamclaimsapi.IPAMClaim", obj)
 		}
 
-		ipAllocator := h.ncc.subnetAllocator.ForSubnet(h.ncc.GetNetworkName())
-		err := h.ncc.ipamClaimReconciler.Reconcile(ipamClaim, nil, ipAllocator)
+		err := h.ncc.ipamClaimReconciler.Reconcile(ipamClaim, nil, h.ncc.subnetAllocator)
 		if err != nil && !errors.Is(err, persistentips.ErrIgnoredIPAMClaim) {
 			return fmt.Errorf("error deleting IPAMClaim: %w", err)
 		} else if errors.Is(err, persistentips.ErrIgnoredIPAMClaim) {
@@ -1038,7 +1037,7 @@ func (h *networkClusterControllerEventHandler) SyncFunc(objs []interface{}) erro
 			syncFunc = func(claims []interface{}) error {
 				return h.ncc.ipamClaimReconciler.Sync(
 					claims,
-					h.ncc.subnetAllocator.ForSubnet(h.ncc.GetNetworkName()),
+					h.ncc.subnetAllocator,
 				)
 			}
 
@@ -1162,7 +1161,7 @@ func newIPAllocatorForNetwork(netInfo util.NetInfo) (subnet.Allocator, error) {
 				gatewayIPS,
 				&net.IPNet{IP: gwIP, Mask: util.GetIPFullMask(gwIP)})
 		}
-		err := ipAllocator.AllocateIPPerSubnet(netInfo.GetNetworkName(), gatewayIPS)
+		err := ipAllocator.AllocateIPs(netInfo.GetNetworkName(), "interconnect-gateway", gatewayIPS)
 		if err != nil && !ipam.IsErrAllocated(err) {
 			return nil, fmt.Errorf("failed to allocate gatewayIPs %v for %s: %w", netInfo.GetNetworkName(), gatewayIPS, err)
 		}

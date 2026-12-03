@@ -59,7 +59,7 @@ type Controller struct {
 	ipresvInformer    ipresvinformers.IPReservationInformer
 	ipresvLister      ipresvlisters.IPReservationLister
 	ipresvCacheSynced cache.InformerSynced
-	allocator         subnet.NamedAllocator
+	allocator         subnet.Allocator
 	controllerName    string
 	ipresvCache       *syncmap.SyncMap[*ipReservationState]
 	networkManager    networkmanager.Interface
@@ -74,6 +74,10 @@ type Controller struct {
 	stopChan <-chan struct{}
 }
 
+func reservationOwner(key string) string {
+	return "ipreservation:" + key
+}
+
 type ipReservationState struct {
 	key         string
 	spec        ipreservation.IPReservationSpec
@@ -84,7 +88,7 @@ type ipReservationState struct {
 func NewController(netInfo util.ReconcilableNetInfo,
 	kube kube.InterfaceOVN,
 	watchFactory *factory.WatchFactory,
-	allocator subnet.NamedAllocator,
+	allocator subnet.Allocator,
 	recorder record.EventRecorder,
 	stopChan <-chan struct{},
 	networkManager networkmanager.Interface,
@@ -363,7 +367,7 @@ func (c *Controller) ensureIPReservation(resvIPObj *ipreservation.IPReservation)
 	}
 
 	isIPv4 := resvIPObj.Spec.IPFamily == ipreservation.IPv4Protocol
-	if !c.allocator.EnsureIPAMForIPFamily(isIPv4) {
+	if !c.allocator.EnsureIPAMForIPFamily(c.GetNetworkName(), isIPv4) {
 		err := fmt.Errorf("there is no %s subnet for the given network %s for the IP allocator to reserve IPs",
 			resvIPObj.Spec.IPFamily, resvIPObj.Spec.NetworkAttachmentName)
 		tmpErr := c.updateIPReservationStatusWithRetry(resvIPObj.Namespace, resvIPObj.Name, ovntypes.OvnK8sStatusFailed,
@@ -376,7 +380,7 @@ func (c *Controller) ensureIPReservation(resvIPObj *ipreservation.IPReservation)
 	if isIPv4 {
 		// currently an optimization only for IPv4 case;
 		// it could be that after this check, the IPs got used by new pods that came up
-		totalAvailableCount, err := c.allocator.AvailableIPsCount(resvIPObj.Spec.IPFamily == ipreservation.IPv4Protocol)
+		totalAvailableCount, err := c.allocator.AvailableIPsCount(c.GetNetworkName(), resvIPObj.Spec.IPFamily == ipreservation.IPv4Protocol)
 		if err != nil {
 			return nil, err
 		}
@@ -394,7 +398,7 @@ func (c *Controller) ensureIPReservation(resvIPObj *ipreservation.IPReservation)
 			resvIPObj.Spec.NetworkAttachmentName, resvIPObj.Namespace, resvIPObj.Name, resvIPObj.Spec.Count)
 	}
 
-	resvIPNets, err := c.allocator.AllocateIPsByCount(isIPv4, resvIPObj.Spec.Count)
+	resvIPNets, err := c.allocator.AllocateIPsByCount(c.GetNetworkName(), reservationOwner(resvIPObj.Namespace+"/"+resvIPObj.Name), isIPv4, resvIPObj.Spec.Count)
 	if err != nil {
 		err = fmt.Errorf("failed to reserve %d IPs for IPReservation %s/%s object for network %s - %v",
 			resvIPObj.Spec.Count, resvIPObj.Namespace, resvIPObj.Name, resvIPObj.Spec.NetworkAttachmentName, err)
@@ -414,7 +418,7 @@ func (c *Controller) ensureIPReservation(resvIPObj *ipreservation.IPReservation)
 	err = c.updateIPReservationStatusWithRetry(resvIPObj.Namespace, resvIPObj.Name, ovntypes.OvnK8sStatusSucceeded, nil,
 		resvIPs)
 	if err != nil {
-		tmpErr := c.allocator.ReleaseIPs(resvIPNets)
+		tmpErr := c.allocator.ReleaseIPs(c.GetNetworkName(), reservationOwner(resvIPObj.Namespace+"/"+resvIPObj.Name), resvIPNets)
 		tmpRes := "success"
 		if tmpErr != nil {
 			tmpRes = fmt.Sprintf("failed - %v", tmpErr)
@@ -441,7 +445,7 @@ func (c *Controller) deleteIPReservation(ipResvSate *ipReservationState) error {
 	}
 
 	// take care of the error case
-	err := c.allocator.ReleaseIPs(resvIPNets)
+	err := c.allocator.ReleaseIPs(c.GetNetworkName(), reservationOwner(ipResvSate.key), resvIPNets)
 	if err != nil {
 		err = fmt.Errorf("failed relasing IPs for IPReservation %s object for network %s, will retry - %v",
 			ipResvSate.key, ipResvSate.spec.NetworkAttachmentName, err)
@@ -484,9 +488,9 @@ func (c *Controller) syncIPReservations() error {
 		for _, resvIP := range resvIPObj.Status.ReservedIPs {
 			ip, ipnet, _ := net.ParseCIDR(resvIP)
 			ipnet.IP = ip
-			err := c.allocator.AllocateIPs([]*net.IPNet{ipnet})
+			err := c.allocator.AllocateIPs(c.GetNetworkName(), reservationOwner(key), []*net.IPNet{ipnet})
 			if err != nil {
-				if err == ipallocator.ErrAllocated {
+				if ipallocator.IsErrAllocated(err) {
 					// This should not happen ever!! if it does, then something else - a Pod or another IPReservation
 					// object took the IP from us!
 					err = fmt.Errorf("failed to reserve the IP %s for IPReservation object %s/%s while syncing. "+

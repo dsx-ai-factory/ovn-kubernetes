@@ -38,6 +38,7 @@ import (
 	addressset "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/ovn/address_set"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/ovn/addresssetmanager"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/ovn/controller/udnenabledsvc"
+	logicalswitchmanager "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/ovn/logical_switch_manager"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/tracing"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/types"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/util"
@@ -573,7 +574,8 @@ func (bsnc *BaseUserDefinedNetworkController) removePodForUserDefinedNetwork(ctx
 			}
 		}
 		bsnc.logicalPortCache.remove(pod, nadKey)
-		pInfo, err := bsnc.deletePodLogicalPort(pod, portInfoMap[nadKey], nadKey)
+		var pInfo *lpInfo
+		pInfo, err = bsnc.deletePodLogicalPort(pod, portInfoMap[nadKey], nadKey)
 		if err != nil {
 			return err
 		}
@@ -583,40 +585,30 @@ func (bsnc *BaseUserDefinedNetworkController) removePodForUserDefinedNetwork(ctx
 			continue
 		}
 
-		// do not release IP address unless we have validated no other pod is using it
 		if pInfo == nil || len(pInfo.ips) == 0 {
-			bsnc.forgetPodReleasedBeforeStartup(string(pod.UID), nadKey)
 			continue
 		}
 
-		// Releasing IPs needs to happen last so that we can deterministically know that if delete failed that
-		// the IP of the pod needs to be released. Otherwise we could have a completed pod failed to be removed
-		// and we dont know if the IP was released or not, and subsequently could accidentally release the IP
-		// while it is now on another pod
+		// Release only after this attachment's port is gone. LSM preserves
+		// any addresses that have since been allocated to a different owner.
 		klog.Infof("Attempting to release IPs for pod: %s/%s, ips: %s network %s", pod.Namespace, pod.Name,
 			util.JoinIPNetIPs(pInfo.ips, " "), bsnc.GetNetworkName())
-		if err = bsnc.releasePodIPs(pInfo); err != nil {
+		if err = bsnc.releasePodIPs(pod, nadKey, pInfo); err != nil {
 			return err
 		}
-
-		bsnc.forgetPodReleasedBeforeStartup(string(pod.UID), nadKey)
-
 	}
 	return nil
 }
 
 func (bsnc *BaseUserDefinedNetworkController) syncPodsForUserDefinedNetwork(pods []interface{}) error {
-	annotatedLocalPods := map[*corev1.Pod]map[string]*util.PodAnnotation{}
+	orderedPods, err := logicalswitchmanager.SortPodsForIPAM(pods)
+	if err != nil {
+		return err
+	}
 	// get the list of logical switch ports (equivalent to pods). Reserve all existing Pod IPs to
 	// avoid subsequent new Pods getting the same duplicate Pod IP.
 	expectedLogicalPorts := make(map[string]bool)
-	for _, podInterface := range pods {
-		pod, ok := podInterface.(*corev1.Pod)
-		if !ok {
-			klog.Errorf("Spurious object in syncPods: %v", podInterface)
-			continue
-		}
-
+	for _, pod := range orderedPods {
 		var activeNetwork util.NetInfo
 		var err error
 		if bsnc.IsPrimaryNetwork() {
@@ -692,19 +684,11 @@ func (bsnc *BaseUserDefinedNetworkController) syncPodsForUserDefinedNetwork(pods
 				if expectedLogicalPortName != "" {
 					expectedLogicalPorts[expectedLogicalPortName] = true
 				}
-
-				if annotatedLocalPods[pod] == nil {
-					annotatedLocalPods[pod] = map[string]*util.PodAnnotation{}
-				}
-				annotatedLocalPods[pod][nadKey] = annotations
 			} else if keepPort {
 				expectedLogicalPorts[bsnc.GetLogicalPortName(pod, nadKey)] = true
 			}
 		}
 	}
-
-	// keep track of which pods might have already been released
-	bsnc.trackPodsReleasedBeforeStartup(annotatedLocalPods)
 
 	return bsnc.deleteStaleLogicalSwitchPorts(expectedLogicalPorts)
 }

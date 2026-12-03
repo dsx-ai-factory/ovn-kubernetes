@@ -49,6 +49,7 @@ type config struct {
 	metricsAddress             string
 	leaseNamespace             string
 	enableHybridOverlay        bool
+	enableMultiNetwork         bool
 	disableWebhook             bool
 	disableApprover            bool
 	waitForKAPIDuration        time.Duration
@@ -243,6 +244,12 @@ func main() {
 			Usage: "Disable KubeVirt live migration: pod network addresses written by a node " +
 				"must belong to that node also for pods that allow live migration",
 			Destination: &ovnconfig.OVNKubernetesFeature.DisableKubevirtLiveMigration,
+			Value:       ovnconfig.OVNKubernetesFeature.DisableKubevirtLiveMigration,
+		},
+		&cli.BoolFlag{
+			Name:        "enable-multi-network",
+			Usage:       "Configure to validate pod network annotations of user defined networks, requires the NetworkAttachmentDefinition CRD",
+			Destination: &cliCfg.enableMultiNetwork,
 			Value:       false,
 		},
 		&cli.StringSliceFlag{
@@ -324,6 +331,7 @@ func runWebhook(ctx context.Context, restCfg *rest.Config) error {
 
 	return identitywebhook.Run(ctx, restCfg, identitywebhook.Config{
 		EnableHybridOverlay:     cliCfg.enableHybridOverlay,
+		EnableMultiNetwork:      cliCfg.enableMultiNetwork,
 		ExtraAllowedUsers:       cliCfg.extraAllowedUsers.Value(),
 		CSRAcceptanceConditions: cliCfg.csrAcceptanceConditions,
 		PodAdmissionConditions:  cliCfg.podAdmissionConditions,
