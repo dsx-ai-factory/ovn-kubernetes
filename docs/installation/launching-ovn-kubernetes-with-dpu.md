@@ -250,3 +250,59 @@ Launch OVN-Kubernetes using
 ```
 helm install ovn-kubernetes . -f values-single-node-zone-dpu.yaml
 ```
+
+## Installing the DPU cluster chart as a DPUService
+
+DOCA Platform Foundation (DPF) can install the chart for you instead, through a
+`DPUService` resource. DPF turns that resource's `spec.serviceDaemonSet` into a
+`serviceDaemonSet` values map and writes it at the **root of whichever chart the
+DPUService names**, which is how it pins the `ovnkube-node-dpu` DaemonSet to the nodes the
+DPUService selected and labels its pods.
+
+Each key replaces the chart default outright rather than merging into it, so a key DPF
+omits keeps the default from
+`charts/ovn-kubernetes/charts/ovnkube-single-node-zone-dpu/values.yaml`:
+
+| Key | Rendered as | Default |
+| --- | --- | --- |
+| `nodeSelector` | `nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution` | `kubernetes.io/arch In [arm64]` |
+| `updateStrategy` | the DaemonSet's `updateStrategy` | `RollingUpdate`, `maxUnavailable: 25%` |
+| `resources` | a flat map merged over the `ovnkube-controller` requests and limits | empty |
+| `labels`, `annotations` | pod labels and annotations | empty |
+
+Leave `labels` alone unless you are adding to it. DPF puts
+`svc.dpu.nvidia.com/service` there, and the DPUService controller matches on that label to
+enforce privileged pods.
+
+### Forwarding the values from an umbrella chart
+
+Helm passes nothing but `global` from a chart down to its dependencies, so a chart cannot
+read values written at an ancestor's root. When a DPUService installs an umbrella chart
+that embeds `ovn-kubernetes` rather than `ovn-kubernetes` itself, DPF's map lands at the
+umbrella's root, two levels above the DaemonSet, and nothing carries it down.
+
+The DaemonSet is therefore only *defined* by the `ovnkube-single-node-zone-dpu` subchart;
+whichever chart is the release root *renders* it, through the
+`ovn-kubernetes.dpuServiceDaemonSet` helper. Helm named templates are global across a
+chart tree, so an embedder can call the helper even though it is defined in a dependency.
+The `ovn-kubernetes` chart renders the DaemonSet itself only when it is the release root,
+which keeps it emitted exactly once either way.
+
+An umbrella chart forwards the values with a template of its own. `.Subcharts` lists
+immediate dependencies alone, so it reaches the DPU subchart one level further down, and
+guards each hop because `index` yields nil for a missing key:
+
+```gotemplate
+{{- $ovn := index .Subcharts "ovn-kubernetes" -}}
+{{- if $ovn -}}
+{{- $dpu := index $ovn.Subcharts "ovnkube-single-node-zone-dpu" -}}
+{{- if $dpu -}}
+{{- include "ovn-kubernetes.dpuServiceDaemonSet" (dict "context" . "subchart" $dpu
+      "overrides" (list $ovn.Values.serviceDaemonSet .Values.serviceDaemonSet)) -}}
+{{- end -}}
+{{- end -}}
+```
+
+`overrides` is applied in order, outermost last, so a `serviceDaemonSet` scoped to
+`ovn-kubernetes` still works and the map DPF wrote at the release root wins any key the
+two both set.

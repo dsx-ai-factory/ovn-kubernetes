@@ -3,10 +3,11 @@ SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All 
 SPDX-License-Identifier: Apache-2.0
 */ -}}
 {{- /*
-DPF sets serviceDaemonSet values at the root of the chart it installs, which for this
-umbrella chart is the parent. A dependency cannot read parent values, so this DaemonSet
-is only defined here and is rendered by templates/ovnkube-single-node-zone-dpu.yaml in
-the parent chart, which overrides serviceDaemonSet with the values DPF supplied.
+DPF sets serviceDaemonSet values at the root of the chart it installs, which is never
+this one: it is ovn-kubernetes, or the umbrella chart that embeds it. A dependency cannot
+read an ancestor's values, so this DaemonSet is only defined here and is rendered through
+the ovn-kubernetes.dpuServiceDaemonSet helper by whichever chart is the DPUService root,
+with serviceDaemonSet overridden by the values DPF supplied.
 */ -}}
 {{- define "ovnkube-single-node-zone-dpu.daemonset" -}}
 {{- $serviceDaemonSet := .Values.serviceDaemonSet | default dict -}}

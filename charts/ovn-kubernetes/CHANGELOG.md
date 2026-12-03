@@ -1,3 +1,10 @@
+# [unrelased]
+- let an umbrella chart that embeds this one forward the DPUService `serviceDaemonSet`
+  values to the DPU DaemonSet, through the new `ovn-kubernetes.dpuServiceDaemonSet`
+  helper. Previously those values reached the DaemonSet only when a DPUService installed
+  this chart directly, so an embedded install silently lost the node selector, the
+  update strategy, the resources, and the DPF pod labels and annotations.
+
 # 2.4.6
 - node: keep the native device name of the DPU cluster default network's
   management representor instead of renaming it to `ovn-k8s-mp0`, and move a
