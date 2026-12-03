@@ -69,9 +69,9 @@ tolerations:
 - operator: "Exists"
 
 # DPUService interface.
-# DPF populates this map from DPUService.spec.serviceDaemonSet at the umbrella-chart
-# root, and the parent chart overrides the keys below with whatever DPF supplied, so any
-# key it omits keeps the default here.
+# DPF populates this map from DPUService.spec.serviceDaemonSet at the root of the chart
+# the DPUService installs, and that chart overrides the keys below with whatever DPF
+# supplied, so any key it omits keeps the default here.
 serviceDaemonSet:
   # Rendered as nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution; defaults to
   # arm64 (DPU) nodes only.
