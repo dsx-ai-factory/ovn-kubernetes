@@ -87,6 +87,10 @@ spec:
             value: {{ hasKey .Values.global "enableHybridOverlay" | ternary .Values.global.enableHybridOverlay false | quote }}
           - name: OVN_DISABLE_KUBEVIRT_LIVE_MIGRATION
             value: {{ default "" .Values.global.disableKubevirtLiveMigration | quote }}
+          - name: OVN_MULTI_NETWORK_ENABLE
+            value: "true"
+          - name: OVN_NETWORK_SEGMENTATION_ENABLE
+            value: {{ default "" .Values.global.enableNetworkSegmentation | quote }}
       volumes:
         - name: webhook-cert
           secret:

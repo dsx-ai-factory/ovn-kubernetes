@@ -272,7 +272,7 @@ func (oc *BaseLayer2UserDefinedNetworkController) initializeLogicalSwitch(switch
 		return nil, fmt.Errorf("failed to transact logical switch operations: %w", err)
 	}
 
-	if err = oc.lsManager.AddOrUpdateSwitch(switchName, hostSubnets, reservedSubnets, excludeSubnets...); err != nil {
+	if err = oc.lsManager.AddOrUpdateSwitch(switchName, hostSubnets, reservedSubnets, nil, excludeSubnets...); err != nil {
 		return nil, err
 	}
 
@@ -285,7 +285,7 @@ func (oc *BaseLayer2UserDefinedNetworkController) initializeLogicalSwitch(switch
 				&net.IPNet{IP: gwIP, Mask: util.GetIPFullMask(gwIP)})
 		}
 		// It is ok if the gateway IPs are already reserved
-		err = oc.lsManager.AllocateIPs(switchName, gatewayIPS)
+		err = oc.lsManager.AllocateIPs(switchName, "interconnect-gateway", gatewayIPS)
 		if err != nil && !ipam.IsErrAllocated(err) {
 			return nil, fmt.Errorf("failed to allocate gatewayIPs %v on %s: %w", gatewayIPS, switchName, err)
 		}
