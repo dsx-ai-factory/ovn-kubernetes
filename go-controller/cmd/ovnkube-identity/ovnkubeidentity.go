@@ -244,7 +244,7 @@ func main() {
 			Usage: "Disable KubeVirt live migration: pod network addresses written by a node " +
 				"must belong to that node also for pods that allow live migration",
 			Destination: &ovnconfig.OVNKubernetesFeature.DisableKubevirtLiveMigration,
-			Value:       false,
+			Value:       ovnconfig.OVNKubernetesFeature.DisableKubevirtLiveMigration,
 		},
 		&cli.BoolFlag{
 			Name:        "enable-multi-network",

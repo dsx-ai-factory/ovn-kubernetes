@@ -141,8 +141,8 @@ skip "Kubevirt Virtual Machines with kubevirt VM using layer2 UDPN"
 skip "Kubevirt Virtual Machines with user defined networks with ipamless localnet topology"
 skip "Kubevirt Virtual Machines ipv4 subnet exhaustion"
 
-# The downstream chart disables KubeVirt live migration by default
-# (global.disableKubevirtLiveMigration), so VMs do not keep their addresses or
+# The downstream build disables KubeVirt live migration by default
+# (--disable-kubevirt-live-migration), so VMs do not keep their addresses or
 # connectivity across a migration.
 skip "Kubevirt Virtual Machines with default pod network when live migration"
 

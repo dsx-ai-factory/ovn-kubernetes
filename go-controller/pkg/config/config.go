@@ -191,6 +191,9 @@ var (
 		IstioAmbientSNATIPv4:            "169.254.7.127",
 		AdvertisedUDNIsolationMode:      AdvertisedUDNIsolationModeStrict,
 		UDNDeletionGracePeriod:          120 * time.Second,
+		// NVIDIA: KubeVirt live migration is disabled by default downstream.
+		// Pass --disable-kubevirt-live-migration=false to enable it.
+		DisableKubevirtLiveMigration: true,
 	}
 
 	// Tracing holds OpenTelemetry tracing configuration.
@@ -1032,6 +1035,9 @@ func PrepareTestConfig() error {
 	NoOverlay = savedNoOverlay
 	ManagedBGP = savedManagedBGP
 	Kubernetes.DisableRequestedChassis = false
+	// NVIDIA: the default disables KubeVirt live migration, which the upstream
+	// unit tests expect to be enabled unless they set the flag themselves.
+	OVNKubernetesFeature.DisableKubevirtLiveMigration = false
 	EnableMulticast = false
 	UnprivilegedMode = false
 	Default.OVSDBTxnTimeout = 5 * time.Second

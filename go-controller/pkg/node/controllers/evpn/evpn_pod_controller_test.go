@@ -19,6 +19,7 @@ import (
 	corelistersfake "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/config"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/networkmanager"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/types"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/util"
@@ -48,6 +49,7 @@ var _ = Describe("EVPN pod controller", func() {
 	)
 
 	BeforeEach(func() {
+		Expect(config.PrepareTestConfig()).To(Succeed())
 		fakeNM = &networkmanager.FakeNetworkManager{}
 		ctrl = &Controller{
 			nodeName:     nodeName,
