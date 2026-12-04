@@ -1,3 +1,46 @@
+# 2.4.5
+- ovn: track IP ownership through allocation, startup recovery, and release,
+  so a pod cleanup that retries cannot release an address another pod has
+  taken in the meantime.
+- ovn: reject a null entry in the `k8s.ovn.org/open-default-ports` pod
+  annotation, which used to panic `ovnkube-controller` on every node.
+- ovn: exempt the configured DC-wide overlay subnets from SNAT only on
+  primary layer3 CUDNs using no-overlay transport with outbound SNAT, no
+  longer on the cluster default network.
+- ovn: build the NetworkQoS match correctly for a classifier without
+  destinations and for an `ipBlock` holding a single IPv6 address, both of
+  which OVN refused.
+- clustermanager: report `NetworkQoS Destinations not correctly applied`
+  while any `Ready-In-Zone` condition is false, instead of always claiming
+  the destinations were applied.
+- clustermanager: check that a CUDN's NAD name matches the CUDN rather than
+  trusting its owner reference, which can be forged.
+- node: validate the `k8s.ovn.org/pod-networks` annotation of layer2 and
+  localnet UDNs in pod admission, not only that of the default network.
+- helm: disable OVN-Kubernetes handling of KubeVirt live migration by
+  default, through the new `global.disableKubevirtLiveMigration`. VMs still
+  migrate, but their pods are handled as ordinary pods and keep their
+  addresses only when those come from an IPAMClaim.
+- helm: drop `get`, `list`, and `watch` on Secrets from
+  `ovn-node-specific-roles` and `ovn-node-dpu-host-specific-roles`, and so
+  from `global.ovnNodeExtraGroups`. Nothing on the node reads Secrets through
+  the API since the NetworkProbe controller was removed.
+- helm: add a NAD admission webhook, enabled by the new
+  `global.secureNADNames`, that rejects a hand-written
+  NetworkAttachmentDefinition claiming a network name reserved for a CUDN or
+  for a UDN of another namespace. `ovnkube-identity` gains read access to
+  NetworkAttachmentDefinitions for it.
+- helm: restrict `k8s.ovn.org/node-transit-switch-port-ifaddr` to
+  cluster-manager in the node annotation ownership policy, and
+  `k8s.ovn.org/network-name` to cluster-manager in the NAD one.
+- helm: match the identity webhook self-pod skip on the service account
+  rather than on a label a compromised node can set, and never skip requests
+  made with `system:ovn-node` credentials.
+- helm: tighten the shipped EgressFirewall and NetworkQoS CRDs — enums for
+  the rule type and the port protocols, and a CIDR or IP address for
+  `ipBlock.cidr` and its exceptions. Validation ratcheting leaves stored
+  objects admissible.
+
 # 2.4.4
 - ovn: stop the pod handlers of every network policy when a UDN network
   controller stops. They kept editing the default deny port groups that the

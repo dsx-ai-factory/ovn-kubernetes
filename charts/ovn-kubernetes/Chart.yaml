@@ -5,7 +5,7 @@ apiVersion: v2
 name: ovn-kubernetes
 description: A Helm chart for deploying ovn-kubernetes CNI
 type: application
-version: 2.4.4
+version: 2.4.5
 keywords:
 - SDN
 - SDNaaS
@@ -38,23 +38,23 @@ appVersion: "2026-10.commitID"
 # every name below must keep a default in values.yaml.
 dependencies:
 - name: ovs-node
-  version: 2.4.4
+  version: 2.4.5
   condition: tags.ovs-node
 - name: ovnkube-identity
-  version: 2.4.4
+  version: 2.4.5
   condition: tags.ovnkube-identity
 - name: ovnkube-node-dpu-host
-  version: 2.4.4
+  version: 2.4.5
   condition: tags.ovnkube-node-dpu-host
 - name: ovnkube-control-plane
-  version: 2.4.4
+  version: 2.4.5
   condition: tags.ovnkube-control-plane
 - name: ovnkube-single-node-zone
-  version: 2.4.4
+  version: 2.4.5
   condition: tags.ovnkube-single-node-zone
 - name: ovnkube-single-node-zone-dpu
-  version: 2.4.4
+  version: 2.4.5
   condition: tags.ovnkube-single-node-zone-dpu
 - name: ovnkube-crds
-  version: 2.4.4
+  version: 2.4.5
   condition: tags.ovnkube-crds

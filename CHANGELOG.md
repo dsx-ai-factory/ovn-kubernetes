@@ -7,6 +7,123 @@ its comparison baseline. Small fixes and internal refactoring are omitted.
 Downstream releases are numbered `2.MINOR.PATCH`, where `MINOR` tracks the
 upstream minor release the drop is based on.
 
+## [2.4.5]
+
+Changes since 2.4.4 on `release-2.4`. The upstream baseline moves from
+`release-1.4` at commit
+[`0ae378849bed8dc1265168e26925f8522221fc75`](https://github.com/ovn-kubernetes/ovn-kubernetes/commit/0ae378849bed8dc1265168e26925f8522221fc75)
+to `release-1.4` at commit
+[`de1098a8d5e9b0a66f9b99fa954e84bdd98827d3`](https://github.com/ovn-kubernetes/ovn-kubernetes/commit/de1098a8d5e9b0a66f9b99fa954e84bdd98827d3),
+which carries no upstream tag. Of the 42 commits in that window, some are
+NVIDIA changes this tree already carried and upstream has since taken; the
+rest arrive here for the first time and are described below alongside the
+changes made directly on `release-2.4`.
+
+### Removals
+
+- **KubeVirt live migration handling, now off by default:** A live migration
+  is recognised from pod labels and annotations alone, so anyone able to
+  create pods in a namespace can present a pod as the migration target of a
+  VM in that namespace. The new `--disable-kubevirt-live-migration` turns
+  that handling off on every network, and both it and the chart value
+  `global.disableKubevirtLiveMigration` now default to on. KubeVirt still
+  migrates VMs; their pods are handled as ordinary pods, so they do not keep
+  connectivity across a migration and keep their addresses only when those
+  come from an IPAMClaim.
+- **DC-wide SNAT exemptions on the cluster default network:** The configured
+  DC-wide overlay subnets are now exempted from SNAT only on primary layer3
+  CUDNs that use no-overlay transport with outbound SNAT enabled. The cluster
+  default network no longer takes them, and stays SNATed when its own
+  outbound SNAT is on.
+- **Secrets read access in the node roles:** `ovn-node-specific-roles` and
+  `ovn-node-dpu-host-specific-roles` let node credentials get, list, and
+  watch every Secret in the namespace. With `ovnkube-identity` enabled the
+  first is bound to `system:ovn-nodes`, so one compromised node could read
+  the webhook private key and the image pull secret and work around the
+  per-node restrictions the webhook exists to enforce. The grant was there
+  for the NetworkProbe controller, which no longer runs on the node, and
+  nothing on the node reads Secrets through the API any more. The removal
+  also applies to the groups in `global.ovnNodeExtraGroups`.
+
+### Networking and IP management
+
+- **Pod IP reservations lost across cleanup retries:** Track IP ownership
+  through allocation, startup recovery, and release, keying an ordinary pod's
+  reservation by network attachment and pod UID, so a cleanup that retries
+  cannot release an address another pod has taken in the meantime. Shared
+  ownership is kept for live-migratable VMs and persistent IP claims.
+- **NetworkQoS rules OVN refused:** A classifier with ports but no
+  destination produced the match `<source> &&  && tcp`, and an `ipBlock`
+  whose `cidr` was a single IPv6 address was matched on `ip4.dst`. OVN
+  rejects both, so the rule went unenforced while the NetworkQoS reported
+  ready.
+- **NetworkQoS status hid a failing zone:** The summary shown by
+  `kubectl get networkqoses` was derived from the text of the zone conditions
+  and looked for a message no zone writes, so an object a zone could not
+  program kept reporting `NetworkQoS Destinations applied`. It now reports
+  `NetworkQoS Destinations not correctly applied` while any `Ready-In-Zone`
+  condition is false.
+- **Overlapping-subnet check panic:** `SubnetOverlapCheck` removed entries
+  from the list it was iterating over, which could panic the process.
+
+### Security and hardening
+
+- **Node transit switch port address spoofing:** Anyone with Node write
+  access, a kubelet on its own Node included, could point
+  `k8s.ovn.org/node-transit-switch-port-ifaddr` at another node's address,
+  and other zones would then program it for both nodes and misdeliver the
+  traffic. Only cluster-manager allocates the annotation, so only
+  cluster-manager may now change it, as for the node ID it derives from.
+- **Hand-written NADs claiming reserved network names:** A new NAD admission
+  webhook, enabled by `global.secureNADNames`, rejects a hand-written
+  NetworkAttachmentDefinition whose network name starts with `cluster_udn_`
+  or is of the form `<namespace>_<name>` for a namespace other than its own,
+  so a NAD can no longer attach to someone else's UDN. Cluster-manager writes
+  skip the webhook, as do configurations that cannot be ovn-kubernetes'.
+- **CUDN ownership checked by name, not just owner reference:** The
+  RouteAdvertisements controller trusted the owner reference on a NAD, which
+  can be forged. It now also requires the NAD name to match the CUDN, which
+  together with the NAD webhook admits only cluster-manager-written NADs. A
+  RouteAdvertisements reconcile missed on a network name annotation change is
+  fixed along with it.
+- **`pod-networks` unchecked on layer2 and localnet UDNs:** Pod admission
+  predates UDNs and validated the annotation only for the default network, so
+  a compromised node could take the addresses of pods on a layer2 or localnet
+  UDN. The owner check now covers those topologies too.
+- **Identity webhook bootstrap skip widened by a label:** The
+  `skip-ovnkube-identity-self-pods` match condition recognised identity pods
+  by a label, which a compromised node can set. It now matches on the service
+  account, which cannot be changed on an existing pod, and never skips
+  requests from `system:ovn-node` credentials.
+- **`open-default-ports` null entry crashed every node:** A null list item in
+  `k8s.ovn.org/open-default-ports`, as in `[null]`, decoded to a nil port that
+  validation then dereferenced, so anyone able to annotate a primary UDN pod
+  could panic `ovnkube-controller` on every node and keep it crashing across
+  restarts. Such an entry is now a parse error, handled like any other invalid
+  value of the annotation.
+- **CRD validation of values copied into OVN matches:** The NetworkQoS port
+  protocol and `ipBlock`, and the EgressFirewall rule type and protocol, were
+  guarded by patterns loose enough to admit values such as `TCP || ip4`. They
+  are now enums, and `ipBlock.cidr` and its exceptions must be a CIDR or an IP
+  address, with a classifier bounded to 100 destinations and an `ipBlock` to
+  25 exceptions. Stored objects are untouched: CRD validation ratcheting keeps
+  admitting updates that leave their egress rules unchanged.
+- **Trust boundary documentation:** `SECURITY.md` and the infrastructure
+  security controls documentation now state that this release ships with
+  `ovnkube-identity` disabled, give the Helm settings that enable it on
+  non-DPU deployments, treat DPU-only credentials as part of the trusted DPU
+  domain, and record that managed deployments reserve NAD and CUDN writes for
+  cluster administrators.
+
+### Deployment and images
+
+- **`ovnkube-init` built a program out of node-written values:** The DPU
+  gateway subnet and next hop were computed by Python source assembled from
+  the `host-cidrs` annotation and the node's `InternalIP`, both written by
+  that node. Both are now passed as arguments to a fixed program, and the
+  expansions around it are quoted. Valid input gives the same result; input
+  that does not parse still exits 1, now without a Python traceback.
+
 ## [2.4.4]
 
 Changes since 2.4.3 on `release-2.4`. The upstream baseline moves from
