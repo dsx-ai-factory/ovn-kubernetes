@@ -26,11 +26,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/types"
 )
 
 const (
 	ControllerName = "ovnkube-csr-approver-controller"
-	NamePrefix     = "system:ovn-node"
+	NamePrefix     = types.OVNNodeCertPrefix
 	MaxDuration    = time.Hour * 24 * 365
 )
 
@@ -77,7 +79,7 @@ func InitCSRAcceptanceConditions(fileName string) (conditions []CSRAcceptanceCon
 		}
 	}
 
-	conditions = append([]CSRAcceptanceCondition{DefaultCSRAcceptanceCondition}, conditions...)
+	conditions = append([]CSRAcceptanceCondition{DefaultCSRAcceptanceCondition, dpuHostCSRAcceptanceCondition}, conditions...)
 	// initialize Sets from slices
 	for i, v := range conditions {
 		conditions[i].groupsSet = sets.New[string](v.Groups...)
@@ -90,10 +92,17 @@ func InitCSRAcceptanceConditions(fileName string) (conditions []CSRAcceptanceCon
 var (
 	DefaultCSRAcceptanceCondition = CSRAcceptanceCondition{
 		CommonNamePrefix: NamePrefix,
-		Organizations:    []string{"system:ovn-nodes"},
-		Groups:           []string{"system:nodes", "system:ovn-nodes", "system:authenticated"},
+		Organizations:    []string{types.OVNNodeCertGroup},
+		Groups:           []string{"system:nodes", types.OVNNodeCertGroup, "system:authenticated"},
 		UserPrefixes:     []string{"system:node", NamePrefix},
 		Default:          true,
+	}
+	// The local kubelet bootstraps either mode. Each issued identity can renew only itself.
+	dpuHostCSRAcceptanceCondition = CSRAcceptanceCondition{
+		CommonNamePrefix: types.DPUHostCertPrefix,
+		Organizations:    []string{types.DPUHostCertGroup},
+		Groups:           []string{"system:nodes", types.DPUHostCertGroup, "system:authenticated"},
+		UserPrefixes:     []string{"system:node", types.DPUHostCertPrefix},
 	}
 	Usages = sets.New[certificatesv1.KeyUsage](
 		certificatesv1.UsageDigitalSignature,

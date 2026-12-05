@@ -6,6 +6,14 @@ package types
 
 import "time"
 
+// Client certificate subjects issued to the node agents.
+const (
+	OVNNodeCertPrefix = "system:ovn-node"
+	OVNNodeCertGroup  = "system:ovn-nodes"
+	DPUHostCertPrefix = "system:ovn-node-dpu-host"
+	DPUHostCertGroup  = "system:ovn-node-dpu-hosts"
+)
+
 type OvnK8sStatus string
 
 const (

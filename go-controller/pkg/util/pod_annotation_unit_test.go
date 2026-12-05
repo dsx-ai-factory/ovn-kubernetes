@@ -699,6 +699,14 @@ func TestUnmarshalUDNOpenPortsAnnotation(t *testing.T) {
 	}
 }
 
+// TestMarshalPodAnnotationRejectsNull covers a Pod whose existing pod-networks
+// annotation contains JSON null. Decoding null yields a nil map, so the writer
+// must return an error before it tries to insert the new network entry.
+func TestMarshalPodAnnotationRejectsNull(t *testing.T) {
+	_, err := MarshalPodAnnotation(map[string]string{types.OvnPodAnnotationName: "null"}, &PodAnnotation{}, "default")
+	require.Error(t, err)
+}
+
 // TestGetK8sPodNetworkSelection pins the indexed-NAD-key derivation to the
 // GetIndexedNADKey convention: the n-th selection of the same NAD resolves to
 // nadName[/n], so every attachment of a NAD attached multiple times finds its

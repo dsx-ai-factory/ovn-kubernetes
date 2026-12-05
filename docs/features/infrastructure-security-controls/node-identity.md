@@ -17,18 +17,25 @@ Always check the dependencies on the [Requirements page](../requirements.md)
 
 This process mimics the [bootstrap initialization](https://kubernetes.io/docs/reference/access-authn-authz/kubelet-tls-bootstrapping/#bootstrap-initialization) in kubelet.
 When the `ovnkube-node` starts for the first time, it uses the host's `kubeconfig` to create a [CertificateSigningRequest](https://kubernetes.io/docs/reference/access-authn-authz/certificate-signing-requests/)
-that requests a client certificate for the `system:ovn-node:<nodeName>` user in the `system:ovn-nodes` group.
+for its node. Full-mode agents request `system:ovn-node:<nodeName>` in the
+`system:ovn-nodes` group. DPU-host agents request `system:ovn-node-dpu-host:<nodeName>`
+in `system:ovn-node-dpu-hosts`.
 This request is then signed by the [kubernetes.io/kube-apiserver-client](https://kubernetes.io/docs/reference/access-authn-authz/certificate-signing-requests/#kubernetes-signers) signer.
 
 For the certificate to be signed, it must first be approved.
 The newly introduced `OVNKubeCSRController` component approves or denies `CertificateSigningRequests` created for users with the `system:ovn-node` prefix.
 The `OVNKubeCSRController` performs several checks to validate the requested certificate, including:
 - Ensuring that the node name extracted from the request matches the node name of the user that sent it.
-- Verifying that the group is set to `system:ovn-nodes`.
+- Verifying that the requested organization matches the certificate prefix.
 - Checking that the certificate expiration does not exceed the maximum allowed duration.
 
 Once the certificate is approved and signed, `ovnkube-node` uses it to communicate with the API server and request a new certificate upon expiration.
-The RBAC rules are consistent across all `ovnkube-node` pods. We use the `system:ovn-nodes` group as the subject for Role/ClusterRole bindings to avoid duplication:
+The kubelet credential is trusted to bootstrap either mode for its own node.
+The approver verifies the node name but has no independent record of the node's
+mode. An issued agent certificate can renew only its own identity. A node
+changing mode uses the kubelet credential again. The DPU-host group is bound
+to the host ClusterRole and health-lease Role. Full-mode bindings use the
+`system:ovn-nodes` group, for example:
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -54,8 +61,8 @@ This is intentional as it helps ensure that the certificate rotation works seaml
 
 ## UplinkState Ownership
 
-When node identity is enabled, only `system:ovn-node:<nodeName>` may create or
-update an `UplinkState` whose `spec.nodeName` matches that identity.
+When node identity is enabled, a full-mode or DPU-host certificate may create
+or update an `UplinkState` whose `spec.nodeName` matches its node name.
 A `ValidatingAdmissionPolicy` enforces update ownership and unchanged finalizers
 inside the API server. The CRD makes both spec identity fields immutable.
 The policy also preserves owner references, allowing only the owning node to
@@ -77,9 +84,9 @@ node's state using the existing object's identity. Other RBAC-authorized callers
 can delete states, including cluster-manager when a Node is deleted and garbage
 collection when an Uplink is deleted. Deletes do not call the webhook.
 
-In split DPU deployments, the DPU and DPU-host need a trusted identity mapping
-before enabling this restriction. The DPU Helm values currently disable node
-identity.
+The DPU-host certificate identifies the Kubernetes host. The remote DPU still
+needs a trusted mapping to that host. The split DPU Helm values keep node
+identity disabled.
 
 ## Validating Admission Webhook
 
@@ -105,6 +112,13 @@ The webhooks include the following checks for each `ovnkube-node` pod:
 - Modifying annotations on its own node.
 - Modifying only allowed annotations.
 - Not modifying anything other than annotations.
+
+A DPU-host certificate can update the host gateway, management port, host CIDRs,
+secondary host EgressIPs and zone annotations on its own Node. Gateway startup
+also writes the primary MAC label. On Pods scheduled to that Node, the host CNI
+can write DPU connection details and publish a MAC or lease for a selected
+secondary localnet attachment. Admission checks the cached NAD for DHCP IPAM
+and preserves controller-managed entries. The DPU owns the connection status.
 
 The allowed annotations list contains both common and feature specific values:
 

@@ -20,7 +20,8 @@ spec:
     # Status writes stay in-process, including patches and server-side apply.
     - expression: >-
         request.operation != 'UPDATE' ||
-        request.userInfo.username == 'system:ovn-node:' + oldObject.spec.nodeName
+        request.userInfo.username in ['system:ovn-node:' + oldObject.spec.nodeName,
+          'system:ovn-node-dpu-host:' + oldObject.spec.nodeName]
       message: "only the owning OVN node identity may write UplinkState"
       reason: Forbidden
     - expression: >-
@@ -50,7 +51,8 @@ spec:
     - expression: >-
         request.operation != 'DELETE' ||
         !request.userInfo.username.startsWith('system:ovn-node') ||
-        request.userInfo.username == 'system:ovn-node:' + oldObject.spec.nodeName
+        request.userInfo.username in ['system:ovn-node:' + oldObject.spec.nodeName,
+          'system:ovn-node-dpu-host:' + oldObject.spec.nodeName]
       message: "OVN node identities may only delete their own UplinkState"
       reason: Forbidden
 ---

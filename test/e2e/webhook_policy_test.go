@@ -85,6 +85,12 @@ func TestPodWebhookSelfExclusion(t *testing.T) {
 	t.Run("ovnkube-node caller on self pod", func(t *testing.T) {
 		evaluateAs(t, ovnkNode, pod(self, nil, nil), pod(self, nil, nil), true)
 	})
+	t.Run("DPU-host caller on self pod", func(t *testing.T) {
+		// The bootstrap exemption lets the identity Pod recover when the webhook
+		// is down. A DPU-host certificate still needs admission to enforce which
+		// Pod fields the host may change, even on the webhook's own Pod.
+		evaluateAs(t, "system:ovn-node-dpu-host:node1", pod(self, nil, nil), pod(self, nil, nil), true)
+	})
 	for _, key := range []string{"k8s.ovn.org/pod-networks", "k8s.ovn.org/dpu.connection-details", "k8s.ovn.org/dpu.connection-status"} {
 		t.Run(key, func(t *testing.T) {
 			annotated := pod(self, nil, map[string]string{key: ""})

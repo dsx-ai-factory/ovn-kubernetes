@@ -20,6 +20,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	ovncnitypes "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/cni/types"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/config"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/kubevirt"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/types"
@@ -29,7 +30,7 @@ import (
 // checkPodAnnot defines additional checks for the allowed annotations
 type checkPodAnnot func(nodeLister listers.NodeLister, v annotationChange, pod *corev1.Pod, nodeName string) error
 
-// interconnectPodAnnotations holds annotations allowed for ovnkube-node:<nodeName> users.
+// interconnectPodAnnotations contains all protected Pod annotations, including the split DPU annotations.
 var interconnectPodAnnotations = map[string]checkPodAnnot{
 	types.OvnPodAnnotationName: func(nodeLister listers.NodeLister, v annotationChange, pod *corev1.Pod, nodeName string) error {
 		// Ignore kubevirt pods with live migration, the IP can cross node-subnet boundaries
@@ -128,8 +129,8 @@ type PodAdmission struct {
 
 // NewPodAdmissionWebhook returns a PodAdmission protecting the ovnkube-node pod
 // annotations. extraAllowedUsers may change those annotations on any pod.
-// nadLister resolves the networks referenced by the pod network annotation, it
-// is nil when multi-network is disabled and those networks are not validated.
+// nadLister resolves the networks referenced by the pod network annotation.
+// It is nil when multi-network is disabled. DPU-host DHCP writes require a synced lister.
 // nadSynced reports whether the cache behind nadLister can be used yet.
 func NewPodAdmissionWebhook(nodeLister listers.NodeLister, nadLister nadlisters.NetworkAttachmentDefinitionLister, nadSynced cache.InformerSynced, podAdmissions []PodAdmissionConditionOption, extraAllowedUsers ...string) *PodAdmission {
 	return &PodAdmission{
@@ -171,7 +172,7 @@ func (p PodAdmission) ValidateUpdate(ctx context.Context, oldPod, newPod *corev1
 	if err != nil {
 		return nil, err
 	}
-	isOVNKubeNode, podAdmission, nodeName := checkNodeIdentity(p.podAdmissions, req.UserInfo)
+	identity, podAdmission, nodeName := checkNodeIdentity(p.podAdmissions, req.UserInfo)
 
 	changes := mapDiff(oldPod.Annotations, newPod.Annotations)
 	changedKeys := maps.Keys(changes)
@@ -184,28 +185,57 @@ func (p PodAdmission) ValidateUpdate(ctx context.Context, oldPod, newPod *corev1
 		}
 	}
 
-	// Users without a node identity (neither ovnkube-node nor a podAdmission)
-	// are only restricted from changing the ovnkube-node annotations.
-	// Node identities go through all the checks below regardless of what changed.
-	if !isOVNKubeNode && podAdmission == nil {
-		if !p.annotationKeys.HasAny(changedKeys...) {
+	// Full-mode and DPU-host node certificates, and callers matched by a configured
+	// Pod admission condition, identify a writer for a specific node. On every
+	// update, the Pod must be assigned to that node both before and after the
+	// update. The field checks below must still reject changes to Pod status
+	// even when all annotations stay the same.
+	//
+	// For other callers, this webhook only checks changes to protected annotations.
+	// If any changed, the username must be in extraAllowedUsers and the changes
+	// must pass any checks defined for those annotations.
+	isNodeScopedWriter := identity != "" || podAdmission != nil
+	prefixName := string(identity)
+	if isNodeScopedWriter {
+		if podAdmission != nil {
+			prefixName = podAdmission.CommonNamePrefix
+		}
+		if nodeName == "" || oldPod.Spec.NodeName != nodeName || newPod.Spec.NodeName != nodeName {
+			return nil, fmt.Errorf("%s on node: %q is not allowed to modify pods %q annotations", prefixName, nodeName, newPod.Name)
+		}
+	} else {
+		protected := p.annotationKeys.Intersection(sets.New(changedKeys...))
+		if protected.Len() == 0 {
 			return nil, nil
 		}
-
 		if !p.extraAllowedUsers.Has(req.UserInfo.Username) {
 			return nil, fmt.Errorf("user %q is not allowed to set the following annotations on pod: %q: %v",
-				req.UserInfo.Username,
-				newPod.Name,
-				p.annotationKeys.Intersection(sets.New[string](changedKeys...)).UnsortedList())
+				req.UserInfo.Username, newPod.Name, sets.List(protected))
 		}
-
-		// The user is not ovnkube-node, in this case the nodeName comes from the object
 		nodeName = newPod.Spec.NodeName
 	}
 
-	// additional check for UDN entries in the ovnkube-node annotation, as interconnectPodAnnotations entry
-	// only checks the default network.
-	if _, changed := changes[types.OvnPodAnnotationName]; changed && isOVNKubeNode && p.nadLister != nil {
+	// Both full-mode and DPU-host node certificates may update pod-networks.
+	// The DPU host also writes dpu.connection-details so the DPU can configure
+	// the Pod's interface. The DPU reports the result in dpu.connection-status.
+	// Reject the update if it changes any annotation outside the caller's set.
+	// The checks below validate the individual network entries in pod-networks.
+	if identity != "" {
+		allowed := sets.New(types.OvnPodAnnotationName)
+		if identity == dpuHostIdentity {
+			allowed.Insert(util.DPUConnectionDetailsAnnot)
+		}
+		if !allowed.HasAll(changedKeys...) {
+			return nil, fmt.Errorf("%s on node: %q is not allowed to set the following annotations on pod: %q: %v",
+				identity, nodeName, newPod.Name, sets.List(sets.New(changedKeys...).Difference(allowed)))
+		}
+	}
+
+	// For full-mode nodes, the pod-networks check in interconnectPodAnnotations
+	// covers only the default network entry. Check changed user-defined network
+	// entries against their NADs here so the node preserves allocations made by
+	// the cluster manager. DPU-host updates use checkDPUHostPodNetworks further below.
+	if _, changed := changes[types.OvnPodAnnotationName]; changed && identity == fullNodeIdentity && p.nadLister != nil {
 		if err := p.checkNodeNetworkEntries(oldPod, newPod); err != nil {
 			return nil, fmt.Errorf("user: %q is not allowed to set %s on pod %q: %v",
 				req.UserInfo.Username, types.OvnPodAnnotationName, newPod.Name, err)
@@ -213,35 +243,22 @@ func (p PodAdmission) ValidateUpdate(ctx context.Context, oldPod, newPod *corev1
 	}
 
 	for _, key := range changedKeys {
-		if check := p.annotations[key]; check != nil {
-			if err := check(p.nodeLister, changes[key], newPod, nodeName); err != nil {
-				return nil, fmt.Errorf("user: %q is not allowed to set %s on pod %q: %v", req.UserInfo.Username, key, newPod.Name, err)
-			}
+		if key == types.OvnPodAnnotationName && identity == dpuHostIdentity {
+			err = p.checkDPUHostPodNetworks(oldPod, newPod)
+		} else if check := p.annotations[key]; check != nil {
+			err = check(p.nodeLister, changes[key], newPod, nodeName)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("user: %q is not allowed to set %s on pod %q: %v", req.UserInfo.Username, key, newPod.Name, err)
 		}
 	}
 
-	// if there is no matched acceptanceCondition as well as ovnkube-node, then skip following check
-	if !isOVNKubeNode && podAdmission == nil {
+	// A caller outside the per-node rules reaches this point only if its username
+	// is in extraAllowedUsers and its protected annotation changes passed validation.
+	// The remaining checks on Pod metadata, spec, and status apply only to full-mode
+	// nodes, DPU hosts, and writers matched by a configured Pod admission condition.
+	if !isNodeScopedWriter {
 		return nil, nil
-	}
-
-	prefixName := "ovnkube-node"
-	if podAdmission != nil {
-		prefixName = podAdmission.CommonNamePrefix
-	}
-
-	if oldPod.Spec.NodeName != nodeName {
-		return nil, fmt.Errorf("%s on node: %q is not allowed to modify pods %q annotations", prefixName, nodeName, oldPod.Name)
-	}
-	if newPod.Spec.NodeName != nodeName {
-		return nil, fmt.Errorf("%s on node: %q is not allowed to modify pods %q annotations", prefixName, nodeName, newPod.Name)
-	}
-
-	// ovnkube-node is not allowed to change annotations outside of it's scope
-	if isOVNKubeNode && !p.annotationKeys.HasAll(changedKeys...) {
-		return nil, fmt.Errorf("%s on node: %q is not allowed to set the following annotations on pod: %q: %v",
-			prefixName, nodeName, newPod.Name,
-			sets.New[string](changedKeys...).Difference(p.annotationKeys).UnsortedList())
 	}
 
 	// Verify that only permitted annotations and the downstream node-name label changed.
@@ -250,7 +267,7 @@ func (p PodAdmission) ValidateUpdate(ctx context.Context, oldPod, newPod *corev1
 	oldPodCopy := oldPod.DeepCopy()
 	newPodCopy := newPod.DeepCopy()
 	// Downstream controllers label their own-node pods for node-based selection.
-	if isOVNKubeNode && newPod.Labels[util.OvnPodNodeNameLabel] == nodeName {
+	if identity == fullNodeIdentity && newPod.Labels[util.OvnPodNodeNameLabel] == nodeName {
 		if oldPodCopy.Labels == nil {
 			oldPodCopy.Labels = map[string]string{}
 		}
@@ -292,27 +309,14 @@ func (p PodAdmission) checkNodeNetworkEntries(oldPod, newPod *corev1.Pod) error 
 		if hadEntry == hasEntry && reflect.DeepEqual(oldEntry, newEntry) {
 			continue
 		}
-		// The webhook starts serving before the NAD cache is synced.
-		if !p.nadSynced() {
-			return fmt.Errorf("the NetworkAttachmentDefinition cache is not synced yet")
-		}
-		// A pod attached to the same NAD more than once has indexed keys,
-		// "namespace/name/1" for the second attachment.
-		nadNamespacedName, _, err := util.GetNadFromIndexedNADKey(nadKey)
+		// A second attachment to the same NAD uses "namespace/name/1".
+		nadName, _, err := util.GetNadFromIndexedNADKey(nadKey)
 		if err != nil {
 			return err
 		}
-		nadNamespace, nadName, err := cache.SplitMetaNamespaceKey(nadNamespacedName)
+		netConf, err := p.networkConfig(nadName)
 		if err != nil {
-			return fmt.Errorf("invalid network key %q: %w", nadKey, err)
-		}
-		nad, err := p.nadLister.NetworkAttachmentDefinitions(nadNamespace).Get(nadName)
-		if err != nil {
-			return fmt.Errorf("failed to get NetworkAttachmentDefinition %s: %w", nadKey, err)
-		}
-		netConf, err := config.ParseNetConf([]byte(nad.Spec.Config))
-		if err != nil {
-			return fmt.Errorf("failed to parse NetworkAttachmentDefinition %s: %w", nadKey, err)
+			return err
 		}
 		switch netConf.Topology {
 		case types.Layer2Topology:
@@ -332,4 +336,29 @@ func (p PodAdmission) checkNodeNetworkEntries(oldPod, newPod *corev1.Pod) error 
 		}
 	}
 	return nil
+}
+
+// networkConfig looks up a NetworkAttachmentDefinition by namespace/name and
+// parses its OVN configuration. Admission uses its topology and IPAM settings
+// to decide which component may write the corresponding Pod network entry.
+// The webhook starts serving before the NAD cache has synced. Until then,
+// this lookup returns an error so admission cannot approve a write on
+// incomplete information.
+func (p PodAdmission) networkConfig(nadNamespacedName string) (*ovncnitypes.NetConf, error) {
+	if p.nadLister == nil || p.nadSynced == nil || !p.nadSynced() {
+		return nil, fmt.Errorf("the NetworkAttachmentDefinition cache is not synced yet")
+	}
+	nadNamespace, nadName, err := cache.SplitMetaNamespaceKey(nadNamespacedName)
+	if err != nil {
+		return nil, fmt.Errorf("invalid network key %q: %w", nadNamespacedName, err)
+	}
+	nad, err := p.nadLister.NetworkAttachmentDefinitions(nadNamespace).Get(nadName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get NetworkAttachmentDefinition %s: %w", nadNamespacedName, err)
+	}
+	netConf, err := config.ParseNetConf([]byte(nad.Spec.Config))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse NetworkAttachmentDefinition %s: %w", nadNamespacedName, err)
+	}
+	return netConf, nil
 }

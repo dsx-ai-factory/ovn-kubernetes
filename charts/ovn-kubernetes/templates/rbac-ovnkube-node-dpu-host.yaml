@@ -41,7 +41,7 @@ roleRef:
 subjects:
   {{- if .Values.global.enableOvnKubeIdentity }}
   - kind: Group
-    name: system:ovn-nodes
+    name: system:ovn-node-dpu-hosts
     apiGroup: rbac.authorization.k8s.io
   {{- else }}
   - kind: ServiceAccount
@@ -61,7 +61,7 @@ roleRef:
 subjects:
   {{- if .Values.global.enableOvnKubeIdentity }}
   - kind: Group
-    name: system:ovn-nodes
+    name: system:ovn-node-dpu-hosts
     apiGroup: rbac.authorization.k8s.io
   {{- else }}
   - kind: ServiceAccount
@@ -83,6 +83,12 @@ rules:
       - services
       - namespaces
     verbs: ["get", "list", "watch"]
+{{- if .Values.global.enableOvnKubeIdentity }}
+  # The kubelet bootstraps the host certificate. The host renews it itself.
+  - apiGroups: ["certificates.k8s.io"]
+    resources: ["certificatesigningrequests"]
+    verbs: ["create", "get", "list", "watch"]
+{{- end }}
   - apiGroups: [""]
     resources:
       - nodes/status

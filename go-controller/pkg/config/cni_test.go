@@ -82,6 +82,14 @@ var _ = Describe("ParseNetConf", func() {
 		gomega.Expect(netconf).To(gomega.BeNil())
 	})
 
+	It("rejects a null NAD config", func() {
+		// JSON null decodes successfully but supplies no CNI plugin type.
+		// Admission needs the ordinary non-OVN config error for this case.
+		netconf, err := ParseNetConf([]byte("null"))
+		gomega.Expect(err).To(gomega.MatchError(ErrorAttachDefNotOvnManaged), "a null NAD config has no OVN plugin")
+		gomega.Expect(netconf).To(gomega.BeNil(), "a null NAD config must yield no network configuration")
+	})
+
 	It("returns an error for an empty conflist plugins array", func() {
 		input := []byte(`{"name":"empty","cniVersion":"1.0.0","plugins":[]}`)
 		netconf, err := ParseNetConf(input)

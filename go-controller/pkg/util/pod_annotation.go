@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 
 	nadapi "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/apis/k8s.cni.cncf.io/v1"
 	nadutils "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/utils"
@@ -270,7 +271,6 @@ func MarshalPodAnnotation(annotations map[string]string, podInfo *PodAnnotation,
 
 // UnmarshalPodAnnotation returns the Pod's network info of the given network from pod.Annotations
 func UnmarshalPodAnnotation(annotations map[string]string, nadKey string) (*PodAnnotation, error) {
-	var err error
 	ovnAnnotation, ok := annotations[types.OvnPodAnnotationName]
 	if !ok {
 		return nil, newAnnotationNotSetError("could not find OVN pod annotation in %v", annotations)
@@ -281,14 +281,22 @@ func UnmarshalPodAnnotation(annotations map[string]string, nadKey string) (*PodA
 		return nil, err
 	}
 
-	tempA, ok := podNetworks[nadKey]
+	entry, ok := podNetworks[nadKey]
 	if !ok {
 		return nil, newAnnotationNotSetError("no ovn pod annotation for NAD key %s: %q",
 			nadKey, ovnAnnotation)
 	}
 
-	a := &tempA
+	return entry.Parse()
+}
 
+// Parse converts one attachment's pod-networks entry into the PodAnnotation
+// used by network components. It parses the MAC, addresses, gateways and routes,
+// and supplies the configured default MTU when the entry omits it. Older entries
+// can use singular IP and gateway fields. If both forms are present, the singular
+// value must agree with the first value in the corresponding list.
+func (a podAnnotation) Parse() (*PodAnnotation, error) {
+	var err error
 	podAnnotation := &PodAnnotation{
 		TunnelID: a.TunnelID,
 		Role:     a.Role,
@@ -377,6 +385,9 @@ func UnmarshalPodAnnotationAllNetworks(annotations map[string]string) (map[strin
 		if err := json.Unmarshal([]byte(ovnAnnotation), &podNetworks); err != nil {
 			return nil, fmt.Errorf("failed to unmarshal ovn pod annotation %q: %v",
 				ovnAnnotation, err)
+		}
+		if podNetworks == nil {
+			return nil, fmt.Errorf("expected %s to contain a JSON object", types.OvnPodAnnotationName)
 		}
 	}
 	return podNetworks, nil
@@ -605,6 +616,23 @@ func GetK8sPodDefaultNetworkSelection(pod *corev1.Pod) (*nadapi.NetworkSelection
 
 // GetK8sPodAllNetworkSelections get pod's all network NetworkSelectionElement from k8s.v1.cni.cncf.io/networks annotation
 func GetK8sPodAllNetworkSelections(pod *corev1.Pod) ([]*nadapi.NetworkSelectionElement, error) {
+	// The NAD library dereferences each JSON list item while defaulting the namespace.
+	// Reject null selections before they reach that code or the CNI.
+	if value := strings.TrimSpace(pod.Annotations[nadapi.NetworkAttachmentAnnot]); strings.HasPrefix(value, "[") {
+		var selections []*nadapi.NetworkSelectionElement
+		if err := json.Unmarshal([]byte(value), &selections); err != nil {
+			return nil, fmt.Errorf("invalid network selection on pod %s/%s: %w", pod.Namespace, pod.Name, err)
+		}
+		for _, selection := range selections {
+			if selection == nil {
+				return nil, fmt.Errorf("null network selection on pod %s/%s", pod.Namespace, pod.Name)
+			}
+			if selection.Namespace == "" {
+				selection.Namespace = pod.Namespace
+			}
+		}
+		return selections, nil
+	}
 	networks, err := nadutils.ParsePodNetworkAnnotation(pod)
 	if err != nil {
 		if _, ok := err.(*nadapi.NoK8sNetworkError); !ok {
@@ -629,23 +657,28 @@ func IsNadForPodClampedDown(podAnnotation map[string]string, nadName string) boo
 // does: the n-th selection of the same NAD maps to the key nadName[/n].
 // Returns nil (and no error) when the pod has no matching selection.
 func GetK8sPodNetworkSelection(pod *corev1.Pod, nadKey string) (*nadapi.NetworkSelectionElement, error) {
+	selections, err := GetIndexedPodNetworkSelections(pod)
+	return selections[nadKey], err
+}
+
+// GetIndexedPodNetworkSelections maps each attachment requested in the Pod's
+// Multus networks annotation to its key in k8s.ovn.org/pod-networks. A Pod can
+// request the same NetworkAttachmentDefinition for more than one interface.
+// In selection order, the first attachment uses "namespace/name", the second
+// uses "namespace/name/1", and each further attachment increments that index.
+func GetIndexedPodNetworkSelections(pod *corev1.Pod) (map[string]*nadapi.NetworkSelectionElement, error) {
 	networks, err := GetK8sPodAllNetworkSelections(pod)
 	if err != nil {
 		return nil, err
 	}
+	selections := make(map[string]*nadapi.NetworkSelectionElement, len(networks))
 	counts := map[string]int{}
 	for _, network := range networks {
-		nadNamespace := network.Namespace
-		if nadNamespace == "" {
-			nadNamespace = pod.Namespace
-		}
-		nadName := GetNADName(nadNamespace, network.Name)
-		if GetIndexedNADKey(nadName, counts[nadName]) == nadKey {
-			return network, nil
-		}
+		nadName := GetNADName(network.Namespace, network.Name)
+		selections[GetIndexedNADKey(nadName, counts[nadName])] = network
 		counts[nadName]++
 	}
-	return nil, nil
+	return selections, nil
 }
 
 // UpdatePodAnnotationWithRetry updates the pod annotation on the pod retrying

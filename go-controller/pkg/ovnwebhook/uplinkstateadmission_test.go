@@ -37,6 +37,8 @@ func TestUplinkStateAdmission(t *testing.T) {
 		allowWrite bool
 	}{
 		{"owner", "system:ovn-node:node-a", true},
+		{"DPU host owner", "system:ovn-node-dpu-host:node-a", true},
+		{"other DPU host", "system:ovn-node-dpu-host:node-b", false},
 		{"other node", "system:ovn-node:node-b", false},
 		{"malformed prefix", "system:ovn-node-evil:node-a", false},
 		{"administrator", "admin", false},

@@ -10,7 +10,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	uplinkv1alpha1 "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/crd/uplink/v1alpha1"
-	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/csrapprover"
 	uplinkutil "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/uplink"
 )
 
@@ -51,7 +50,8 @@ func (a UplinkStateAdmission) validateWriter(ctx context.Context, state *uplinkv
 	if err != nil {
 		return err
 	}
-	if state.Spec.NodeName == "" || req.UserInfo.Username != csrapprover.NamePrefix+":"+state.Spec.NodeName {
+	identity, nodeName := nodeCertificateIdentity(req.UserInfo.Username)
+	if identity == "" || nodeName == "" || nodeName != state.Spec.NodeName {
 		return fmt.Errorf("only the owning OVN node identity may write UplinkState %q", state.Name)
 	}
 	if state.Name != uplinkutil.StateName(state.Spec.UplinkName, state.Spec.NodeName) {

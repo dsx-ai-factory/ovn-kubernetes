@@ -13,6 +13,7 @@ import (
 
 	nadv1 "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/apis/k8s.cni.cncf.io/v1"
 	nadlisters "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/client/listers/k8s.cni.cncf.io/v1"
+	"github.com/stretchr/testify/require"
 	kubevirtv1 "kubevirt.io/api/core/v1"
 
 	admv1 "k8s.io/api/admission/v1"
@@ -319,7 +320,7 @@ func TestPodAdmission_ValidateUpdate(t *testing.T) {
 			expectedErr:           fmt.Errorf("user: %q is not allowed to set %s on pod %q: 10.10.10.10/24 does not belong to %s node", userName, types.OvnPodAnnotationName, podName, nodeName),
 		},
 		{
-			name: "ovnkube-node can modify DPUConnectionDetailsAnnot annotation on a pod",
+			name: "ovnkube-node cannot modify DPUConnectionDetailsAnnot annotation on a pod",
 			node: &corev1.Node{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:        nodeName,
@@ -345,9 +346,10 @@ func TestPodAdmission_ValidateUpdate(t *testing.T) {
 				},
 				Spec: corev1.PodSpec{NodeName: nodeName},
 			},
+			expectedErr: fmt.Errorf("ovnkube-node on node: %q is not allowed to set the following annotations on pod: %q: %v", nodeName, podName, []string{util.DPUConnectionDetailsAnnot}),
 		},
 		{
-			name: "ovnkube-node can modify DPUConnetionStatusAnnot annotation on a pod",
+			name: "ovnkube-node cannot modify DPUConnectionStatusAnnot annotation on a pod",
 			node: &corev1.Node{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:        nodeName,
@@ -373,6 +375,7 @@ func TestPodAdmission_ValidateUpdate(t *testing.T) {
 				},
 				Spec: corev1.PodSpec{NodeName: nodeName},
 			},
+			expectedErr: fmt.Errorf("ovnkube-node on node: %q is not allowed to set the following annotations on pod: %q: %v", nodeName, podName, []string{util.DPUConnectionStatusAnnot}),
 		},
 		{
 			name: "ovnkube-node cannot modify anything other than pods annotations",
@@ -605,9 +608,10 @@ func TestPodAdmission_ValidateUpdate(t *testing.T) {
 				additionalPodAdmissions,
 			})
 			_, err := padm.ValidateUpdate(tt.ctx, tt.oldObj, tt.newObj)
-			if err != tt.expectedErr && err.Error() != tt.expectedErr.Error() {
-				t.Errorf("ValidateUpdate() error = %v, expectedErr %v", err, tt.expectedErr)
-				return
+			if tt.expectedErr == nil {
+				require.NoError(t, err, "admit Pod update")
+			} else {
+				require.EqualError(t, err, tt.expectedErr.Error(), "reject Pod update")
 			}
 		})
 	}
@@ -799,7 +803,7 @@ func TestPodAdmission_NodeNameLabel(t *testing.T) {
 		{
 			name: "allow permitted annotation alongside label",
 			mutate: func(_, newPod *corev1.Pod) {
-				newPod.Annotations = map[string]string{util.DPUConnectionStatusAnnot: "ready"}
+				newPod.Annotations = map[string]string{types.OvnPodAnnotationName: `{"tenant/net":{"mac_address":"02:00:00:00:00:01"}}`}
 			},
 			allowed: true,
 		},

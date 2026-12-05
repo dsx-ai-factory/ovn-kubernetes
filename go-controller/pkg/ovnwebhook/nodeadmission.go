@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net"
 	"reflect"
 	"slices"
 	"strings"
@@ -77,6 +78,12 @@ var hybridOverlayNodeAnnotationChecks = map[string]checkNodeAnnot{
 	hotypes.HybridOverlayDRIP:  nil,
 }
 
+// DPU-host runs the host gateway, management port and secondary-interface EgressIP controller.
+var dpuHostNodeAnnotations = sets.New(
+	util.OVNNodePrimaryDPUHostAddr, util.OVNNodeHostCIDRs, util.OvnNodeMasqCIDR,
+	util.OvnNodeManagementPort, util.OVNNodeSecondaryHostEgressIPs, util.OvnNodeZoneName,
+)
+
 type NodeAdmission struct {
 	nodeLister        listers.NodeLister
 	annotationChecks  map[string]checkNodeAnnot
@@ -106,7 +113,7 @@ func (p NodeAdmission) ValidateCreate(ctx context.Context, node *corev1.Node) (w
 	if err != nil {
 		return nil, err
 	}
-	if _, isOVNKubeNode := ovnkubeNodeIdentity(req.UserInfo); isOVNKubeNode {
+	if identity, _ := nodeCertificateIdentity(req.UserInfo.Username); identity != "" {
 		// Node credentials only have update permissions on nodes/status.
 		return nil, fmt.Errorf("user %q is not allowed to create nodes", req.UserInfo.Username)
 	}
@@ -124,12 +131,12 @@ func (p NodeAdmission) ValidateUpdate(ctx context.Context, oldNode, newNode *cor
 	if err != nil {
 		return nil, err
 	}
-	nodeName, isOVNKubeNode := ovnkubeNodeIdentity(req.UserInfo)
+	identity, nodeName := nodeCertificateIdentity(req.UserInfo.Username)
 
 	changes := mapDiff(oldNode.Annotations, newNode.Annotations)
 	changedKeys := slices.Collect(maps.Keys(changes))
 
-	if !isOVNKubeNode {
+	if identity == "" {
 		if err := p.validateProtectedAnnotations(req.UserInfo.Username, newNode.Name, changedKeys); err != nil {
 			return nil, err
 		}
@@ -156,26 +163,32 @@ func (p NodeAdmission) ValidateUpdate(ctx context.Context, oldNode, newNode *cor
 		}
 	}
 
-	// All the checks beyond this point are ovnkube-node specific
-	// If the user is not ovnkube-node exit here
-	if !isOVNKubeNode {
+	// The remaining checks restrict full-mode and DPU-host agents to the fields
+	// they may update on their own Node. For other callers, the annotation
+	// checks above complete validation.
+	if identity == "" {
 		return nil, nil
 	}
-
-	if newNode.Name != nodeName {
-		return nil, fmt.Errorf("ovnkube-node on node: %q is not allowed to modify nodes %q annotations", nodeName, newNode.Name)
+	if nodeName == "" || newNode.Name != nodeName {
+		return nil, fmt.Errorf("%s on node: %q is not allowed to modify nodes %q annotations", identity, nodeName, newNode.Name)
 	}
 
-	// ovnkube-node is not allowed to change annotations outside of it's scope
-	if !p.annotationKeys.HasAll(changedKeys...) {
-		return nil, fmt.Errorf("ovnkube-node on node: %q is not allowed to set the following annotations: %v",
-			nodeName,
-			sets.New[string](changedKeys...).Difference(p.annotationKeys).UnsortedList())
+	// Start with the protected Node annotation keys used in full mode. A DPU host
+	// may change only the host-side annotations in dpuHostNodeAnnotations. In full
+	// mode, the only permitted change to primary-dpu-host-addr is removal, so
+	// the agent can clear a stale address during startup.
+	allowed := p.annotationKeys
+	if identity == dpuHostIdentity {
+		allowed = dpuHostNodeAnnotations
+	} else if change, ok := changes[util.OVNNodePrimaryDPUHostAddr]; ok && change.action != removed {
+		return nil, fmt.Errorf("%s can only be removed by a full-mode node", util.OVNNodePrimaryDPUHostAddr)
+	}
+	if !allowed.HasAll(changedKeys...) {
+		return nil, fmt.Errorf("%s on node: %q is not allowed to set the following annotations: %v",
+			identity, nodeName, sets.List(sets.New(changedKeys...).Difference(allowed)))
 	}
 
-	// Verify that nothing but the annotations changed.
-	// Since ovnkube-node only has the node/status permissions, it is enough to check .Status and .ObjectMeta only.
-	// Ignore .ManagedFields fields which are modified on every update.
+	// Ignore managed fields and the metadata writes each agent needs at startup.
 	oldNodeShallowCopy := *oldNode
 	newNodeShallowCopy := *newNode
 	oldNodeShallowCopy.Annotations = nil
@@ -183,9 +196,27 @@ func (p NodeAdmission) ValidateUpdate(ctx context.Context, oldNode, newNode *cor
 	oldNodeShallowCopy.ManagedFields = nil
 	newNodeShallowCopy.ManagedFields = nil
 
+	// During gateway setup, the DPU host publishes its primary interface MAC on
+	// its own Node. Require six lowercase hex pairs separated by dashes, the
+	// format used by the label writer. Apply the validated value to a copy of
+	// the old labels so the metadata comparison below accepts this change and
+	// still detects any other label edits. Cloning keeps the original Node intact.
+	if identity == dpuHostIdentity && oldNode.Labels[util.OvnNodeMacAddr] != newNode.Labels[util.OvnNodeMacAddr] {
+		value := newNode.Labels[util.OvnNodeMacAddr]
+		mac, err := net.ParseMAC(strings.ReplaceAll(value, "-", ":"))
+		if err != nil || len(mac) != 6 || strings.ReplaceAll(mac.String(), ":", "-") != value {
+			return nil, fmt.Errorf("%s must be a canonical six-byte MAC label", util.OvnNodeMacAddr)
+		}
+		oldNodeShallowCopy.Labels = maps.Clone(oldNode.Labels)
+		if oldNodeShallowCopy.Labels == nil {
+			oldNodeShallowCopy.Labels = map[string]string{}
+		}
+		oldNodeShallowCopy.Labels[util.OvnNodeMacAddr] = value
+	}
+
 	// Use the existing (old) ProviderID so a status update cannot unlock this
 	// exception by presenting a crafted gce:// ProviderID on the new object.
-	if strings.HasPrefix(oldNode.Spec.ProviderID, "gce") {
+	if identity == fullNodeIdentity && strings.HasPrefix(oldNode.Spec.ProviderID, "gce") {
 		oldId, oldCondition := nodeutil.GetNodeCondition(&(oldNodeShallowCopy.Status), corev1.NodeNetworkUnavailable)
 		_, newCondition := nodeutil.GetNodeCondition(&(newNodeShallowCopy.Status), corev1.NodeNetworkUnavailable)
 
@@ -201,8 +232,9 @@ func (p NodeAdmission) ValidateUpdate(ctx context.Context, oldNode, newNode *cor
 		}
 	}
 	if !apiequality.Semantic.DeepEqual(oldNodeShallowCopy.ObjectMeta, newNodeShallowCopy.ObjectMeta) ||
-		!apiequality.Semantic.DeepEqual(oldNodeShallowCopy.Status, newNodeShallowCopy.Status) {
-		return nil, fmt.Errorf("ovnkube-node on node: %q is not allowed to modify anything other than annotations", nodeName)
+		!apiequality.Semantic.DeepEqual(oldNodeShallowCopy.Status, newNodeShallowCopy.Status) ||
+		(identity == dpuHostIdentity && !apiequality.Semantic.DeepEqual(oldNode.Spec, newNode.Spec)) {
+		return nil, fmt.Errorf("%s on node: %q is not allowed to modify anything other than annotations", identity, nodeName)
 	}
 
 	return nil, nil

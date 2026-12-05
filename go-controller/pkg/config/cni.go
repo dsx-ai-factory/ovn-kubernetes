@@ -141,7 +141,7 @@ func ParseNetConf(bytes []byte) (*ovncnitypes.NetConf, error) {
 
 func parseNetConfSingle(bytes []byte) (*ovncnitypes.NetConf, error) {
 	netconf := &ovncnitypes.NetConf{MTU: Default.MTU, NotDefault: false, IsSecondary: false}
-	err := json.Unmarshal(bytes, &netconf)
+	err := json.Unmarshal(bytes, netconf)
 	if err != nil {
 		return nil, err
 	}

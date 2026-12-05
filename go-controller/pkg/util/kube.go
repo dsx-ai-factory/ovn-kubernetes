@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -64,6 +65,7 @@ import (
 	uplinkclientset "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/crd/uplink/v1alpha1/apis/clientset/versioned"
 	userdefinednetworkclientset "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/crd/userdefinednetwork/v1/apis/clientset/versioned"
 	vtepclientset "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/crd/vtep/v1/apis/clientset/versioned"
+	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/types"
 )
 
 // OVNClientset is a wrapper around all clientsets used by OVN-Kubernetes
@@ -150,11 +152,7 @@ type OVNClusterManagerClientset struct {
 	VTEPClient                vtepclientset.Interface
 }
 
-const (
-	certNamePrefix       = "ovnkube-client"
-	certCommonNamePrefix = "system:ovn-node"
-	certOrganization     = "system:ovn-nodes"
-)
+const certNamePrefix = "ovnkube-client"
 
 var (
 	certUsages = []certificatesv1.KeyUsage{certificatesv1.UsageDigitalSignature, certificatesv1.UsageClientAuth}
@@ -316,6 +314,9 @@ func StartNodeCertificateManager(ctx context.Context, wg *sync.WaitGroup, nodeNa
 	defaultKConfig.AcceptContentTypes = "application/vnd.kubernetes.protobuf,application/json"
 	defaultKConfig.ContentType = "application/vnd.kubernetes.protobuf"
 
+	if conf.BootstrapKubeconfig == "" {
+		return fmt.Errorf("bootstrap kubeconfig is required for the node certificate manager")
+	}
 	bootstrapKConfig, err := clientcmd.BuildConfigFromFlags("", conf.BootstrapKubeconfig)
 	if err != nil {
 		return fmt.Errorf("failed to load bootstrap kubeconfig from %s, err: %v", conf.BootstrapKubeconfig, err)
@@ -336,15 +337,17 @@ func StartNodeCertificateManager(ctx context.Context, wg *sync.WaitGroup, nodeNa
 		return fmt.Errorf("failed to initialize the certificate store: %v", err)
 	}
 
-	// The CSR approver only accepts CSRs created by system:ovn-node:nodeName and system:node:nodeName.
-	// If the node name in the existing ovn-node certificate is different from the current node name,
-	// remove the certificate so the CSR will be created using the bootstrap kubeconfig using system:node:nodeName user.
-	certCommonName := fmt.Sprintf("%s:%s", certCommonNamePrefix, nodeName)
+	// Changing mode or node name requires bootstrapping with the kubelet again.
+	prefix, group := types.OVNNodeCertPrefix, types.OVNNodeCertGroup
+	if config.IsModeDPUHost() {
+		prefix, group = types.DPUHostCertPrefix, types.DPUHostCertGroup
+	}
+	subject := pkix.Name{CommonName: prefix + ":" + nodeName, Organization: []string{group}}
 	currentCertFromFile, err := certificateStore.Current()
 	if err == nil && currentCertFromFile.Leaf != nil {
-		if currentCertFromFile.Leaf.Subject.CommonName != certCommonName {
-			klog.Errorf("Unexpected common name found in the certificate, expected: %q, got: %q, removing %s",
-				certCommonName, currentCertFromFile.Leaf.Subject.CommonName, certificateStore.CurrentPath())
+		current := currentCertFromFile.Leaf.Subject
+		if current.CommonName != subject.CommonName || !slices.Equal(current.Organization, subject.Organization) {
+			klog.Infof("Replacing node certificate for %s with one for %s", current, subject)
 			if err := os.Remove(certificateStore.CurrentPath()); err != nil {
 				return fmt.Errorf("failed to remove the current certificate file: %w", err)
 			}
@@ -370,10 +373,7 @@ func StartNodeCertificateManager(ctx context.Context, wg *sync.WaitGroup, nodeNa
 	certManager, err := certificate.NewManager(&certificate.Config{
 		ClientsetFn: newClientsetFn,
 		Template: &x509.CertificateRequest{
-			Subject: pkix.Name{
-				CommonName:   certCommonName,
-				Organization: []string{certOrganization},
-			},
+			Subject: subject,
 		},
 		RequestedCertificateLifetime: &conf.CertDuration,
 		SignerName:                   certificatesv1.KubeAPIServerClientSignerName,
