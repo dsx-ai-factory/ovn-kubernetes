@@ -935,7 +935,7 @@ func shareGatewayInterfaceDPUHostTest(app *cli.App, testNS ns.NetNS, uplinkName,
 
 			nodeAnnotator := kube.NewNodeAnnotator(k, existingNode.Name)
 
-			err := nc.initGatewayDPUHostPreStart(net.ParseIP(hostIP), nodeAnnotator)
+			err := nc.initGatewayDPUHostPreStart(context.Background(), net.ParseIP(hostIP), nodeAnnotator, util.NetSysDir)
 			Expect(err).NotTo(HaveOccurred())
 			err = nc.initGatewayDPUHost()
 			Expect(err).NotTo(HaveOccurred())
@@ -1658,6 +1658,24 @@ var _ = Describe("Gateway unit tests", func() {
 	})
 
 	Context("getInterfaceByIP", func() {
+		DescribeTable("matches the assigned IP when two interfaces share a subnet", func(otherCIDR, nodeCIDR, unassignedIP string) {
+			otherLink := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "eth0"}}
+			nodeLink := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "eth1"}}
+			nodeAddr := ovntest.MustParseIPNet(nodeCIDR)
+			netlinkMock.On("LinkList").Return([]netlink.Link{otherLink, nodeLink}, nil)
+			netlinkMock.On("LinkByName", otherLink.Name).Return(otherLink, nil)
+			netlinkMock.On("LinkByName", nodeLink.Name).Return(nodeLink, nil)
+			netlinkMock.On("AddrList", otherLink, mock.Anything).Return([]netlink.Addr{{IPNet: ovntest.MustParseIPNet(otherCIDR)}}, nil)
+			netlinkMock.On("AddrList", nodeLink, mock.Anything).Return([]netlink.Addr{{IPNet: nodeAddr}}, nil)
+
+			Expect(getInterfaceByIP(nodeAddr.IP)).To(Equal(nodeLink.Name))
+			_, err := getInterfaceByIP(ovntest.MustParseIP(unassignedIP))
+			Expect(err).To(HaveOccurred())
+		},
+			Entry("IPv4", "192.0.2.11/24", "192.0.2.10/24", "192.0.2.12"),
+			Entry("IPv6", "2001:db8::11/64", "2001:db8::10/64", "2001:db8::12"),
+		)
+
 		It("Finds correct interface", func() {
 			lnk := &linkMock.Link{}
 			lnkAttr := &netlink.LinkAttrs{

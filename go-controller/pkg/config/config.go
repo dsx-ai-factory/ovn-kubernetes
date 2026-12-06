@@ -871,6 +871,8 @@ type OvnKubeNodeConfig struct {
 	DPUNodeLeaseRenewInterval int    `gcfg:"dpu-node-lease-renew-interval"`
 	DPUNodeLeaseDuration      int    `gcfg:"dpu-node-lease-duration"`
 	SimulateDPU               bool   `gcfg:"simulate-dpu"`
+	// PublishDPUSerial binds this host's Node to the attached DPU for identity admission.
+	PublishDPUSerial bool `gcfg:"publish-dpu-serial"`
 	// RoutingTableIDStart is added to interface indexes to derive OVN-managed Linux route table IDs.
 	RoutingTableIDStart int `gcfg:"routing-table-id-start"`
 	// KubeletCgroupPath is the cgroup v2 path kubelet runs under, relative to
@@ -2153,6 +2155,13 @@ var HybridOverlayFlags = []cli.Flag{
 
 // OvnKubeNodeFlags captures ovnkube-node specific configurations
 var OvnKubeNodeFlags = []cli.Flag{
+	&cli.BoolFlag{
+		Name: "publish-dpu-serial",
+		Usage: "Publish the attached DPU serial on this Node for identity admission. Requires dpu-host mode " +
+			"and the owning host's node identity. Disabled by default",
+		Value:       OvnKubeNode.PublishDPUSerial,
+		Destination: &cliConfig.OvnKubeNode.PublishDPUSerial,
+	},
 	&cli.StringFlag{
 		Name:        "ovnkube-node-mode",
 		Usage:       "ovnkube-node operating mode full (default), dpu, dpu-host",
@@ -3449,6 +3458,10 @@ func initConfigWithPath(ctx *cli.Context, exec kexec.Interface, saPath string, d
 
 // completeOvnKubeNodeConfig normalizes and validates the ovnkube-node configuration.
 func completeOvnKubeNodeConfig() error {
+	if OvnKubeNode.PublishDPUSerial && !IsModeDPUHost() {
+		return fmt.Errorf("publish-dpu-serial requires dpu-host mode")
+	}
+
 	if OvnKubeNode.Mode != types.NodeModeDPU {
 		if OvnKubeNode.KubeletCgroupPath != "" {
 			// cgroup paths are slash separated whatever the host, so they are not file paths.

@@ -991,7 +991,7 @@ func (nc *DefaultNodeNetworkController) Init(ctx context.Context) error {
 		}
 		nc.Gateway = gw
 	} else {
-		err = nc.initGatewayDPUHostPreStart(nc.nodeAddress, nodeAnnotator)
+		err = nc.initGatewayDPUHostPreStart(ctx, nc.nodeAddress, nodeAnnotator, util.NetSysDir)
 		if err != nil {
 			return err
 		}

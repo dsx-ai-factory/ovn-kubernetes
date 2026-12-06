@@ -1394,6 +1394,15 @@ null
 			<td></td>
 		</tr>
 		<tr>
+			<td>ovnkube-node-dpu-host.publishDPUSerial</td>
+			<td>bool</td>
+			<td><pre lang="json">
+false
+</pre>
+</td>
+			<td>Publish the attached DPU serial on this host's Node when the agent starts. Requires the host certificate (global.enableOvnKubeIdentity).</td>
+		</tr>
+		<tr>
 			<td>ovnkube-node-dpu-host.tolerations</td>
 			<td>list</td>
 			<td><pre lang="json">

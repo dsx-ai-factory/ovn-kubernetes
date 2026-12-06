@@ -5,6 +5,8 @@
 package node
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -146,7 +148,7 @@ func getGatewayNextHops(ovsClient libovsdbclient.Client) ([]net.IP, string, erro
 func getInterfaceByIP(ip net.IP) (string, error) {
 	links, err := util.GetNetLinkOps().LinkList()
 	if err != nil {
-		return "", fmt.Errorf("failed to list network devices in the system. %v", err)
+		return "", fmt.Errorf("failed to list network devices in the system. %w", err)
 	}
 
 	for _, link := range links {
@@ -154,8 +156,8 @@ func getInterfaceByIP(ip net.IP) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		for _, netdevIp := range ips {
-			if netdevIp.Contains(ip) {
+		for _, addr := range ips {
+			if addr.IP.Equal(ip) {
 				return link.Attrs().Name, nil
 			}
 		}
@@ -413,7 +415,7 @@ func interfaceForEXGW(ovsClient libovsdbclient.Client, intfName string) (string,
 }
 
 // TODO(adrianc): revisit if support for nodeIPManager is needed.
-func (nc *DefaultNodeNetworkController) initGatewayDPUHostPreStart(kubeNodeIP net.IP, nodeAnnotator kube.Annotator) error {
+func (nc *DefaultNodeNetworkController) initGatewayDPUHostPreStart(ctx context.Context, kubeNodeIP net.IP, nodeAnnotator kube.Annotator, netSysDir string) error {
 	klog.Info("Initializing Shared Gateway Functionality for Gateway PreStart on DPU host")
 
 	// Find the network interface that has the Kubernetes node IP assigned to it
@@ -421,6 +423,19 @@ func (nc *DefaultNodeNetworkController) initGatewayDPUHostPreStart(kubeNodeIP ne
 	kubeIntf, err := getInterfaceByIP(kubeNodeIP)
 	if err != nil {
 		return err
+	}
+	// The gateway uses the configured interface, falling back to the node IP's
+	// interface. Use that selection for both hardware discovery and routing.
+	gatewayIntf := cmp.Or(config.Gateway.Interface, kubeIntf)
+	if config.OvnKubeNode.PublishDPUSerial {
+		nodes := nc.client.CoreV1().Nodes()
+		serial, err := discoverDPUHostSerial(gatewayIntf, netSysDir)
+		if err != nil {
+			return errors.Join(err, updateDPUSerialBinding(ctx, nodes, nc.name, ""))
+		}
+		if err := updateDPUSerialBinding(ctx, nodes, nc.name, serial); err != nil {
+			return err
+		}
 	}
 
 	gatewayNextHops, _, err := getGatewayNextHops(nc.ovsClient)
@@ -438,9 +453,8 @@ func (nc *DefaultNodeNetworkController) initGatewayDPUHostPreStart(kubeNodeIP ne
 	nodeIPNet, _ := util.MatchFirstIPNetFamily(false, ifAddrs)
 	nodeAddrSet := sets.New[string](nodeIPNet.String())
 
-	// If no gateway interface is explicitly configured, use the detected interface
 	if config.Gateway.Interface == "" {
-		config.Gateway.Interface = kubeIntf
+		config.Gateway.Interface = gatewayIntf
 	}
 
 	// If a different gateway interface is configured than the one with used for the kubernetes node IP,

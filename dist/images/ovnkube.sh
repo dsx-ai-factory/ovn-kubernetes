@@ -85,6 +85,7 @@ fi
 # OVNKUBE_ISTIO_AMBIENT_SNAT_IPV6 - IPv6 SNAT IP address for Istio Ambient health checks
 # OVN_UNPRIVILEGED_MODE - execute CNI ovs/netns commands from host (default no)
 # OVNKUBE_NODE_MODE - ovnkube node mode of operation, one of: full, dpu, dpu-host (default: full)
+# OVNKUBE_NODE_PUBLISH_DPU_SERIAL - publish the attached DPU serial at DPU-host startup (default: false)
 # OVNKUBE_NODE_MGMT_PORT_NETDEV - ovnkube node management port netdev.
 # REPRESENTOR_METERING_NODES - label key of nodes to determine if representor metering should be applied or not
 # OVNKUBE_NODE_MGMT_PORT_DP_RESOURCE_NAME - ovnkube node management port device plugin resource
@@ -465,6 +466,10 @@ fi
 
 # OVNKUBE_NODE_MODE - is the mode which ovnkube node operates
 ovnkube_node_mode=${OVNKUBE_NODE_MODE:-"full"}
+ovnkube_publish_dpu_serial_flag=
+if [[ ${ovnkube_node_mode} == "dpu-host" && ${OVNKUBE_NODE_PUBLISH_DPU_SERIAL:-false} == "true" ]]; then
+  ovnkube_publish_dpu_serial_flag="--publish-dpu-serial"
+fi
 # Pod hostPort support is opt-in; runtime/CNI port mapping must be disabled.
 ovnkube_pod_host_port_enable_flag=
 if [[ ${OVNKUBE_POD_HOST_PORT_ENABLE:-"false"} == "true" ]]; then
@@ -2392,6 +2397,7 @@ ovnkube-controller-with-node() {
     ${ovnkube_metrics_tls_opts} \
     ${ovnkube_node_mgmt_port_netdev_flag} \
     ${ovnkube_node_mode_flag} \
+    ${ovnkube_publish_dpu_serial_flag} \
     ${ovnkube_pod_host_port_enable_flag} \
     ${ovnkube_skip_ctmark_hostports_opts} \
     ${OVN_NODE_PORT} \
@@ -3382,6 +3388,7 @@ ovn-node() {
         ${ovnkube_node_certs_flags} \
         ${ovnkube_node_mgmt_port_netdev_flag} \
         ${ovnkube_node_mode_flag} \
+        ${ovnkube_publish_dpu_serial_flag} \
         ${ovnkube_pod_host_port_enable_flag} \
         ${ovnkube_skip_ctmark_hostports_opts} \
         ${ovn_metrics_enable_pprof_flag} \

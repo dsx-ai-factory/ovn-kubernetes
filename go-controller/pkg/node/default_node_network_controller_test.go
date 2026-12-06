@@ -5,6 +5,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -23,8 +24,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/fake"
+	ktesting "k8s.io/client-go/testing"
 
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/config"
 	adminpolicybasedrouteclient "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/crd/adminpolicybasedroute/v1/apis/clientset/versioned/fake"
@@ -62,6 +65,107 @@ add set inet ovn-kubernetes remote-node-ips-v6 { type ipv6_addr ; comment "Block
 `
 
 var _ = Describe("Node", func() {
+	newDPUHostController := func() (*DefaultNodeNetworkController, *fake.Clientset) {
+		GinkgoHelper()
+		Expect(config.PrepareTestConfig()).To(Succeed(), "prepare the DPU-host test configuration")
+		DeferCleanup(config.PrepareTestConfig)
+		config.OvnKubeNode.Mode = types.NodeModeDPUHost
+		config.OvnKubeNode.PublishDPUSerial = true
+		config.OvnKubeNode.DPUNodeLeaseRenewInterval = 0
+
+		node := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: "worker-a", Annotations: map[string]string{
+				types.NodeSubnetsAnnotation: `{"default":["10.128.0.0/24"]}`,
+				util.OVNNodeDPUSerial:       "oldserial",
+			}},
+			Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "192.0.2.10"}}},
+		}
+		client := fake.NewClientset(node)
+		wf, err := factory.NewNodeWatchFactory(&util.OVNNodeClientset{KubeClient: client}, node.Name)
+		Expect(err).NotTo(HaveOccurred(), "create the watch factory for Node %s", node.Name)
+		DeferCleanup(wf.Shutdown)
+		Expect(wf.NodeInformer().GetStore().Add(node)).To(Succeed(), "add Node %s to the informer cache", node.Name)
+		nc := &DefaultNodeNetworkController{}
+		nc.name, nc.client, nc.watchFactory = node.Name, client, wf
+		nc.Kube = &kube.Kube{KClient: client}
+		nc.ReconcilableNetInfo = &util.DefaultNetInfo{}
+		return nc, client
+	}
+
+	It("preserves the DPU-host serial binding when lease creation fails before discovery", func(ctx SpecContext) {
+		nc, client := newDPUHostController()
+		config.OvnKubeNode.DPUNodeLeaseRenewInterval = 10
+		leaseErr := errors.New("lease creation rejected")
+		client.PrependReactor("create", "leases", func(ktesting.Action) (bool, runtime.Object, error) {
+			return true, nil, leaseErr
+		})
+
+		Expect(nc.Init(ctx)).To(MatchError(leaseErr), "Init should report the lease creation error")
+		current, err := client.CoreV1().Nodes().Get(ctx, nc.name, metav1.GetOptions{})
+		Expect(err).NotTo(HaveOccurred(), "read Node %s after Init", nc.name)
+		Expect(current.Annotations).To(HaveKeyWithValue(util.OVNNodeDPUSerial, "oldserial"),
+			"Node %s should retain its serial when lease creation fails", nc.name)
+	})
+
+	DescribeTable("DPU-host serial binding when the management interface is missing", func(ctx SpecContext, gateway string) {
+		nc, client := newDPUHostController()
+		config.OvnKubeNode.MgmtPortNetdev = "missing-mgmt0"
+		config.Gateway.Interface = gateway
+
+		missing := errors.New("link not found")
+		links := new(utilMocks.NetLinkOps)
+		links.On("LinkByName", config.OvnKubeNode.MgmtPortNetdev).Return(nil, missing)
+		links.On("IsLinkNotFoundError", missing).Return(true)
+		links.On("LinkByName", types.K8sMgmtIntfName).Return(nil, missing)
+		DeferCleanup(util.SetNetLinkOpMockInst, util.GetNetLinkOps())
+		util.SetNetLinkOpMockInst(links)
+
+		Expect(nc.Init(ctx)).To(MatchError(ContainSubstring(config.OvnKubeNode.MgmtPortNetdev)),
+			"Init should identify the missing management interface with gateway %q", gateway)
+		current, err := client.CoreV1().Nodes().Get(ctx, nc.name, metav1.GetOptions{})
+		Expect(err).NotTo(HaveOccurred(), "read Node %s after Init with gateway %q", nc.name, gateway)
+		Expect(current.Annotations).To(HaveKeyWithValue(util.OVNNodeDPUSerial, "oldserial"),
+			"Node %s should retain its serial when the management interface is missing with gateway %q", nc.name, gateway)
+	},
+		Entry("preserves the binding with an explicit gateway", "uplink0"),
+		Entry("preserves the binding when deriving the gateway from the management port", types.DeriveFromMgmtPort),
+	)
+
+	It("preserves the DPU-host serial binding when management port annotation publication fails", func(ctx SpecContext) {
+		nc, client := newDPUHostController()
+		const netdev, pci = "mgmt0", "0000:03:00.1"
+		config.OvnKubeNode.MgmtPortNetdev = netdev
+		config.Gateway.Interface = "uplink0"
+		links := new(utilMocks.NetLinkOps)
+		links.On("LinkByName", netdev).Return(&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: netdev}}, nil)
+		DeferCleanup(util.SetNetLinkOpMockInst, util.GetNetLinkOps())
+		util.SetNetLinkOpMockInst(links)
+		fs := new(utilMocks.FileSystemOps)
+		fs.On("Readlink", "/sys/class/net/"+netdev+"/device").Return(pci, nil)
+		DeferCleanup(util.SetFileSystemOps, util.GetFileSystemOps())
+		util.SetFileSystemOps(fs)
+		sriov := new(utilMocks.SriovnetOps)
+		sriov.On("GetVfIndexByPciAddress", pci).Return(1, nil)
+		sriov.On("GetPfIndexByVfPciAddress", pci).Return(0, nil)
+		DeferCleanup(util.SetSriovnetOpsInst, util.GetSriovnetOps())
+		util.SetSriovnetOpsInst(sriov)
+
+		publishErr := errors.New("management port annotation rejected")
+		client.PrependReactor("patch", "nodes", func(action ktesting.Action) (bool, runtime.Object, error) {
+			patch := string(action.(ktesting.PatchAction).GetPatch())
+			if strings.Contains(patch, util.OvnNodeManagementPort) {
+				return true, nil, publishErr
+			}
+			return false, nil, nil
+		})
+
+		Expect(nc.Init(ctx)).To(MatchError(publishErr), "Init should report the management port annotation error")
+		current, err := client.CoreV1().Nodes().Get(ctx, nc.name, metav1.GetOptions{})
+		Expect(err).NotTo(HaveOccurred(), "read Node %s after Init", nc.name)
+		Expect(current.Annotations).To(HaveKeyWithValue(util.OVNNodeDPUSerial, "oldserial"),
+			"Node %s should retain its serial when the management port annotation cannot be published", nc.name)
+	})
+
 	Describe("removing stale DPU-host address annotations", func() {
 		const nodeName = "my-node"
 

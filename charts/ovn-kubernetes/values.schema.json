@@ -499,6 +499,10 @@
             }
           }
         },
+        "publishDPUSerial": {
+          "type": "boolean",
+          "description": "Publish the attached DPU serial on this host's Node when the agent starts. Requires the host certificate (global.enableOvnKubeIdentity)."
+        },
         "nodeMgmtPortNetdev": {
           "type": "string"
         },

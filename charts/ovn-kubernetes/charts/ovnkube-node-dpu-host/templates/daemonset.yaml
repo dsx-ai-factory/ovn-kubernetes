@@ -2,6 +2,9 @@
 SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 SPDX-License-Identifier: Apache-2.0
 */ -}}
+{{- if and .Values.publishDPUSerial (not .Values.global.enableOvnKubeIdentity) }}
+{{- fail "ovnkube-node-dpu-host.publishDPUSerial requires global.enableOvnKubeIdentity for the owning host's certificate identity" }}
+{{- end }}
 # ovnkube-node-dpu-host
 # daemonset version 3
 # starts node daemons for ovs and ovn, each in a separate container
@@ -277,6 +280,8 @@ spec:
               value: ""
             - name: OVNKUBE_NODE_MODE
               value: "dpu-host"
+            - name: OVNKUBE_NODE_PUBLISH_DPU_SERIAL
+              value: {{ .Values.publishDPUSerial | quote }}
             - name: OVNKUBE_NODE_MGMT_PORT_NETDEV
               value: {{ default "forOVN0" .Values.nodeMgmtPortNetdev | quote }}
             - name: OVN_NETWORK_SEGMENTATION_ENABLE

@@ -59,6 +59,67 @@ same holds for the extra groups that the Helm chart binds to the node Roles thro
 Note: By default, the generated certificates have a brief lifetime set (10min).
 This is intentional as it helps ensure that the certificate rotation works seamlessly, but it might be adjusted in production environments.
 
+## DPU serial binding
+
+The DPU-host certificate identifies the Kubernetes host. The host Node's
+`k8s.ovn.org/dpu-serial` annotation records the attached DPU's hardware
+serial as one or more lowercase ASCII letters or digits. Only
+`system:ovn-node-dpu-host:<node>` may add, replace, or remove the serial on
+that existing Node. A Node must be registered without the annotation. The
+control-plane admission policy enforces these rules on `nodes` and
+`nodes/status` even when node identity is disabled, as it is by default in
+the split DPU Helm values.
+
+If Helm manages `ovnkube-identity`, set `tags.ovnkube-identity: true` on
+the host cluster to deploy it.
+To publish the binding, enable `global.enableOvnKubeIdentity` and
+`ovnkube-node-dpu-host.publishDPUSerial`. At startup, the host agent reads
+the serial from the gateway interface's PCI Vital Product Data (VPD). For a
+virtual function, it reads the parent physical function's VPD. The agent
+patches its Node through `nodes/status` only when the binding needs to change.
+Startup errors before hardware serial discovery leave the binding in place.
+If the agent cannot read the serial from the selected gateway device, it
+attempts to clear the binding. If publishing the discovered serial fails,
+the agent re-reads the Node and attempts to clear any serial that differs
+from the one it discovered. It reports the original error in either case.
+
+If the Node object is recreated while the agent is running, restart the agent
+to republish the binding.
+
+### Replacing or reusing a DPU
+
+**Before reusing DPU A on another host in the same cluster, verify that
+Host A's Node no longer names DPU A in `k8s.ovn.org/dpu-serial`.** The
+annotation persists while Host A is powered off. As long as it names DPU A,
+admission can still authorize DPU A's workload to write to Host A's resources.
+
+1. Shut down Host A, remove DPU A, and keep DPU A offline.
+2. If Host A receives a replacement, start Host A so its agent can publish
+   the new serial. If Host A stays offline and you keep its Node without a
+   replacement, remove the stale serial from the host cluster. For a Node
+   named `host-a`, the following command requires permission to read the Node
+   and to impersonate the DPU-host user and group shown. With
+   `global.enableOvnKubeIdentity` enabled, the chart grants that group
+   permission to patch `nodes/status`.
+
+   ```sh
+   kubectl get node host-a -o json | kubectl patch -f - --subresource=status \
+     --as=system:ovn-node-dpu-host:host-a --as-group=system:ovn-node-dpu-hosts \
+     --type=merge -p '{"metadata":{"annotations":{"k8s.ovn.org/dpu-serial":null}}}'
+   ```
+
+3. Read Host A's Node from the Kubernetes API. For example, for a Node named
+   `host-a`, run the following command.
+
+   ```sh
+   kubectl get node host-a -o 'custom-columns=NODE:.metadata.name,SERIAL:.metadata.annotations.k8s\.ovn\.org/dpu-serial'
+   ```
+
+   Verify that the command succeeds and shows either `<none>` or the
+   replacement card's serial before installing DPU A elsewhere. Before
+   returning Host A to service with a replacement, verify that the displayed
+   serial matches that card.
+
 ## UplinkState Ownership
 
 When node identity is enabled, a full-mode or DPU-host certificate may create
@@ -83,15 +144,6 @@ Nodes manage their own states. The admission policy rejects deletion of another
 node's state using the existing object's identity. Other RBAC-authorized callers
 can delete states, including cluster-manager when a Node is deleted and garbage
 collection when an Uplink is deleted. Deletes do not call the webhook.
-
-The DPU-host certificate identifies the Kubernetes host. The host Node's
-`k8s.ovn.org/dpu-serial` annotation records the attached DPU's hardware
-serial as one or more lowercase ASCII letters or digits. Only
-`system:ovn-node-dpu-host:<node>` may add, replace, or remove the serial on
-that existing Node. A Node must be registered without the annotation. The
-control-plane admission policy enforces these rules on `nodes` and
-`nodes/status` even when node identity is disabled, as it is by default in
-the split DPU Helm values.
 
 ## Validating Admission Webhook
 
