@@ -84,9 +84,14 @@ node's state using the existing object's identity. Other RBAC-authorized callers
 can delete states, including cluster-manager when a Node is deleted and garbage
 collection when an Uplink is deleted. Deletes do not call the webhook.
 
-The DPU-host certificate identifies the Kubernetes host. The remote DPU still
-needs a trusted mapping to that host. The split DPU Helm values keep node
-identity disabled.
+The DPU-host certificate identifies the Kubernetes host. The host Node's
+`k8s.ovn.org/dpu-serial` annotation records the attached DPU's hardware
+serial as one or more lowercase ASCII letters or digits. Only
+`system:ovn-node-dpu-host:<node>` may add, replace, or remove the serial on
+that existing Node. A Node must be registered without the annotation. The
+control-plane admission policy enforces these rules on `nodes` and
+`nodes/status` even when node identity is disabled, as it is by default in
+the split DPU Helm values.
 
 ## Validating Admission Webhook
 

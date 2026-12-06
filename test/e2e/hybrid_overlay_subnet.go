@@ -69,8 +69,7 @@ var _ = ginkgo.Describe("Hybrid-overlay subnet claims", ginkgo.Label("HybridOver
 			}
 			gomega.Expect(apierrors.IsForbidden(err)).To(gomega.BeTrue(),
 				"node subnet claim %s during node creation was not forbidden: %v", subnet, err)
-			gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(
-				"not allowed to modify the following controller-owned annotations")))
+			gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(nodeAnnotationOwnershipPolicyName)))
 		}
 
 		remoteNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
@@ -102,8 +101,7 @@ var _ = ginkgo.Describe("Hybrid-overlay subnet claims", ginkgo.Label("HybridOver
 					types.MergePatchType, annotationPatch, metav1.PatchOptions{}, subresource)
 				gomega.Expect(apierrors.IsForbidden(err)).To(gomega.BeTrue(),
 					"node subnet claim %s through nodes/%s was not forbidden: %v", subnet, subresource, err)
-				gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(
-					"not allowed to modify the following controller-owned annotations")))
+				gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(nodeAnnotationOwnershipPolicyName)))
 			}
 		}
 

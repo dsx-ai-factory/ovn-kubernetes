@@ -80,6 +80,7 @@ var hybridOverlayNodeAnnotationChecks = map[string]checkNodeAnnot{
 
 // DPU-host runs the host gateway, management port and secondary-interface EgressIP controller.
 var dpuHostNodeAnnotations = sets.New(
+	util.OVNNodeDPUSerial,
 	util.OVNNodePrimaryDPUHostAddr, util.OVNNodeHostCIDRs, util.OvnNodeMasqCIDR,
 	util.OvnNodeManagementPort, util.OVNNodeSecondaryHostEgressIPs, util.OvnNodeZoneName,
 )
@@ -113,6 +114,9 @@ func (p NodeAdmission) ValidateCreate(ctx context.Context, node *corev1.Node) (w
 	if err != nil {
 		return nil, err
 	}
+	if _, present := node.Annotations[util.OVNNodeDPUSerial]; present {
+		return nil, fmt.Errorf("%s must not be supplied on node creation", util.OVNNodeDPUSerial)
+	}
 	if identity, _ := nodeCertificateIdentity(req.UserInfo.Username); identity != "" {
 		// Node credentials only have update permissions on nodes/status.
 		return nil, fmt.Errorf("user %q is not allowed to create nodes", req.UserInfo.Username)
@@ -135,6 +139,19 @@ func (p NodeAdmission) ValidateUpdate(ctx context.Context, oldNode, newNode *cor
 
 	changes := mapDiff(oldNode.Annotations, newNode.Annotations)
 	changedKeys := slices.Collect(maps.Keys(changes))
+
+	// The host establishes the hardware binding. Even an extra-allowed user
+	// must preserve it when updating other annotations or reporting status.
+	if change, ok := changes[util.OVNNodeDPUSerial]; ok {
+		if identity != dpuHostIdentity || nodeName != oldNode.Name {
+			return nil, fmt.Errorf("user %q is not allowed to modify %s on node %q", req.UserInfo.Username, util.OVNNodeDPUSerial, oldNode.Name)
+		}
+		if change.action != removed {
+			if _, err := util.ParseNodeDPUSerial(newNode); err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	if identity == "" {
 		if err := p.validateProtectedAnnotations(req.UserInfo.Username, newNode.Name, changedKeys); err != nil {

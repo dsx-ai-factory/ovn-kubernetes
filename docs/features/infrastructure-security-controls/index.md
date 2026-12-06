@@ -36,8 +36,10 @@ allocation validation and recovery are handled separately by controllers.
 Recreating a Node from saved YAML containing protected OVN annotations may be
 rejected by admission. Before creating the Node, omit controller-owned OVN
 annotations, including those listed above, and let the controllers regenerate
-them. When NodeIdentity is enabled, its webhook also restricts other OVN node
-annotations; normally omit those from the saved YAML as well.
+them. On DPU hosts, also omit `k8s.ovn.org/dpu-serial`. Only the owning
+DPU-host identity may set this binding after registration. When NodeIdentity
+is enabled, its webhook also restricts other OVN node annotations. Normally
+omit those from the saved YAML as well.
 
 **[NodeIdentity](node-identity.md)**
 

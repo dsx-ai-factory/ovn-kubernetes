@@ -24,6 +24,8 @@ import (
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/util"
 )
 
+const nodeAnnotationOwnershipPolicyName = "ovn-controller-owned-node-annotations"
+
 var _ = ginkgo.Describe("Node subnet claims", func() {
 	f := wrappedTestFramework("node-subnet-claim")
 
@@ -74,8 +76,7 @@ var _ = ginkgo.Describe("Node subnet claims", func() {
 			}
 			gomega.Expect(apierrors.IsForbidden(err)).To(gomega.BeTrue(),
 				"allocation claim %s during node creation was not forbidden: %v", annotation, err)
-			gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(
-				"not allowed to modify the following controller-owned annotations")))
+			gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(nodeAnnotationOwnershipPolicyName)))
 		}
 
 		_, err = f.ClientSet.CoreV1().Nodes().Create(ctx, &corev1.Node{
@@ -97,8 +98,7 @@ var _ = ginkgo.Describe("Node subnet claims", func() {
 					types.MergePatchType, annotationPatch, metav1.PatchOptions{}, subresource)
 				gomega.Expect(apierrors.IsForbidden(err)).To(gomega.BeTrue(),
 					"allocation claim %s through nodes/%s was not forbidden: %v", annotation, subresource, err)
-				gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(
-					"not allowed to modify the following controller-owned annotations")))
+				gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(nodeAnnotationOwnershipPolicyName)))
 			}
 		}
 
