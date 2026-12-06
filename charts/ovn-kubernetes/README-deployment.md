@@ -155,6 +155,15 @@ false
 			<td>name of the container registry hosting the images</td>
 		</tr>
 		<tr>
+			<td>global.dpuWorkloadGroup</td>
+			<td>string</td>
+			<td><pre lang="json">
+""
+</pre>
+</td>
+			<td>Exact host API group for DPU workloads with an authenticated k8s.ovn.org/dpu-serial. An empty value uses the host cluster's ovn-node-dpu service account.</td>
+		</tr>
+		<tr>
 			<td>global.dynamicUDNGracePeriod</td>
 			<td>string</td>
 			<td><pre lang="json">

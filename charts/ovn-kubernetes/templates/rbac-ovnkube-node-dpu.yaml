@@ -5,8 +5,8 @@ SPDX-License-Identifier: Apache-2.0
 {{- $dpuHost := hasKey .Subcharts "ovnkube-node-dpu-host" }}
 {{- $dpu := hasKey .Subcharts "ovnkube-single-node-zone-dpu" }}
 {{- if or $dpuHost $dpu }}
-# The DPU cluster uses this account for image pulls. The host cluster binds
-# its own account of the same name to the roles used by the remote DPU agent.
+# The DPU cluster uses this account for image pulls. The host cluster uses
+# its own account of the same name when service-account authentication is selected.
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -21,6 +21,9 @@ automountServiceAccountToken: false
 {{- end }}
 
 {{- if $dpuHost }}
+{{- if and .Values.global.dpuWorkloadGroup (not (and .Values.global.enableOvnKubeIdentity (hasKey .Subcharts "ovnkube-identity"))) }}
+{{- fail "global.dpuWorkloadGroup on DPU hosts requires global.enableOvnKubeIdentity and tags.ovnkube-identity" }}
+{{- end }}
 # Match the features enabled by the ovnkube-single-node-zone-dpu DaemonSet.
 {{- $egressFirewall := hasKey .Values.global "enableEgressFirewall" | ternary .Values.global.enableEgressFirewall true }}
 {{- $adminPbr := hasKey .Values.global "enableAdminPbr" | ternary .Values.global.enableAdminPbr true }}
@@ -159,9 +162,7 @@ roleRef:
   kind: ClusterRole
   apiGroup: rbac.authorization.k8s.io
 subjects:
-  - kind: ServiceAccount
-    name: ovn-node-dpu
-    namespace: {{ .Values.global.namespace }}
+{{- include "ovn-kubernetes.dpuWorkloadSubject" . | nindent 2 }}
 
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -174,9 +175,7 @@ roleRef:
   kind: Role
   apiGroup: rbac.authorization.k8s.io
 subjects:
-  - kind: ServiceAccount
-    name: ovn-node-dpu
-    namespace: {{ .Values.global.namespace }}
+{{- include "ovn-kubernetes.dpuWorkloadSubject" . | nindent 2 }}
 {{- include "ovn-kubernetes.ovnNodeExtraGroupSubjects" . | nindent 2 }}
 
 {{- if .Values.global.enableDCWideOverlaySNATExemptions }}
@@ -192,8 +191,6 @@ roleRef:
   kind: Role
   apiGroup: rbac.authorization.k8s.io
 subjects:
-  - kind: ServiceAccount
-    name: ovn-node-dpu
-    namespace: {{ .Values.global.namespace }}
+{{- include "ovn-kubernetes.dpuWorkloadSubject" . | nindent 2 }}
 {{- end }}
 {{- end }}

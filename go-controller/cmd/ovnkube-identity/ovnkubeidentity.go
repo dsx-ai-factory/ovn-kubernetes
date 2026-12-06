@@ -55,6 +55,7 @@ type config struct {
 	waitForKAPIDuration        time.Duration
 	localKAPIPort              int
 	extraAllowedUsers          cli.StringSlice
+	dpuWorkloadGroup           string
 	csrAcceptanceConditionFile string
 	csrAcceptanceConditions    []csrapprover.CSRAcceptanceCondition
 	podAdmissionConditionFile  string
@@ -252,6 +253,12 @@ func main() {
 			Destination: &cliCfg.enableMultiNetwork,
 			Value:       false,
 		},
+		&cli.StringFlag{
+			Name:        "extra-allowed-dpu-group",
+			Usage:       "Exact Kubernetes group for DPU workloads bound to a host by an authenticated serial",
+			EnvVars:     []string{"OVNKUBE_IDENTITY_DPU_WORKLOAD_GROUP"},
+			Destination: &cliCfg.dpuWorkloadGroup,
+		},
 		&cli.StringSliceFlag{
 			Name:        "extra-allowed-user",
 			Usage:       "Configure extra user that is allowed to modify annotations protected by the webhook, can be used multiple times",
@@ -333,6 +340,7 @@ func runWebhook(ctx context.Context, restCfg *rest.Config) error {
 		EnableHybridOverlay:     cliCfg.enableHybridOverlay,
 		EnableMultiNetwork:      cliCfg.enableMultiNetwork,
 		ExtraAllowedUsers:       cliCfg.extraAllowedUsers.Value(),
+		DPUWorkloadGroup:        cliCfg.dpuWorkloadGroup,
 		CSRAcceptanceConditions: cliCfg.csrAcceptanceConditions,
 		PodAdmissionConditions:  cliCfg.podAdmissionConditions,
 		CertDir:                 cliCfg.certDir,

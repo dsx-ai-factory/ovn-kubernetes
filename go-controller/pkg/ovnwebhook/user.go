@@ -16,6 +16,7 @@ type nodeIdentity string
 const (
 	fullNodeIdentity nodeIdentity = "ovnkube-node"
 	dpuHostIdentity  nodeIdentity = "ovnkube-node-dpu-host"
+	dpuIdentity      nodeIdentity = "ovnkube-node-dpu"
 )
 
 // nodeCertificateIdentity extracts the certificate identity and node name from the

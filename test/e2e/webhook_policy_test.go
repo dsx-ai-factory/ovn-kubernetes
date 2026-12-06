@@ -4,14 +4,114 @@
 package e2e
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/common/types"
+
+	admissionv1 "k8s.io/api/admissionregistration/v1"
+	"k8s.io/apimachinery/pkg/util/yaml"
 )
+
+// A DPU must reach the serial check even when a Node update changes no
+// annotations or the target Pod qualifies for the bootstrap exemption.
+// Render the chart so Helm quoting and the two routes are tested together.
+func TestDPUWebhookRouting(t *testing.T) {
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm is required to render webhook routes")
+	}
+	const group = `ovn:DPUs, "rack $(HOSTNAME)"`
+	quoted, err := json.Marshal(group)
+	if err != nil {
+		t.Fatalf("encode DPU workload group as JSON: %v", err)
+	}
+	args := []string{"template", "test", "../../charts/ovn-kubernetes",
+		"--set", "tags.ovnkube-identity=true,tags.ovnkube-node-dpu-host=true,global.enableOvnKubeIdentity=true",
+		"--set", "global.image.repository=example.test/ovn,global.image.tag=test,global.corednsClusterIP=10.96.0.10,k8sAPIServer=https://example.test:6443,podNetwork=10.128.0.0/14/23",
+		"--show-only", "charts/ovnkube-identity/templates/webhook.yaml",
+	}
+	for _, group := range []string{
+		"system:nodes",
+		"system:ovn-nodes",
+		"system:ovn-node-dpu-hosts",
+		"system:authenticated",
+		"system:serviceaccounts",
+	} {
+		t.Run(group, func(t *testing.T) {
+			output, err := exec.Command(helm, append(args, "--set-string", "global.dpuWorkloadGroup="+group)...).CombinedOutput()
+			if err == nil {
+				t.Fatalf("Helm accepted reserved DPU workload group %q", group)
+			}
+			if !bytes.Contains(output, []byte("dpuWorkloadGroup")) {
+				t.Fatalf("expected a validation error for global.dpuWorkloadGroup, got %v: %s", err, output)
+			}
+		})
+	}
+	cmd := exec.Command(helm, append(args, "--set-json", "global.dpuWorkloadGroup="+string(quoted))...)
+	cmd.Stderr = os.Stderr
+	rendered, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("render DPU webhook configuration with Helm: %v", err)
+	}
+	env, err := cel.NewEnv(cel.Variable("request", cel.DynType))
+	if err != nil {
+		t.Fatalf("create CEL environment for webhook match conditions: %v", err)
+	}
+	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(rendered), 4096)
+	expected := map[string]bool{"node": true, "pod": true, "uplinkstate": true}
+	for {
+		var config admissionv1.ValidatingWebhookConfiguration
+		if err := decoder.Decode(&config); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatalf("decode rendered webhook YAML: %v", err)
+		}
+		resource := strings.TrimPrefix(config.Name, "ovn-kubernetes-admission-webhook-")
+		if !expected[resource] {
+			continue
+		}
+		delete(expected, resource)
+		if len(config.Webhooks) != 2 {
+			t.Fatalf("%s: expected native and DPU webhooks", resource)
+		}
+		for i, hook := range config.Webhooks {
+			bound := i == 1
+			if bound && (hook.ClientConfig.URL == nil || *hook.ClientConfig.URL != "https://localhost:9443/dpu/"+resource ||
+				hook.FailurePolicy == nil || *hook.FailurePolicy != admissionv1.Fail || len(hook.MatchConditions) != 1) {
+				t.Fatalf("%s: expected a fail-closed DPU route selected by group alone", hook.Name)
+			}
+			if len(hook.MatchConditions) == 0 {
+				t.Fatalf("%s: missing group condition", hook.Name)
+			}
+			ast, issues := env.Compile(hook.MatchConditions[0].Expression)
+			if issues.Err() != nil {
+				t.Fatalf("compile CEL match condition for %s: %v", hook.Name, issues.Err())
+			}
+			program, err := env.Program(ast)
+			if err != nil {
+				t.Fatalf("build CEL match program for %s: %v", hook.Name, err)
+			}
+			for _, candidate := range []string{group, "ovn:DPUs", group + " "} {
+				request := map[string]any{"userInfo": map[string]any{"groups": []string{"system:authenticated", candidate}}}
+				result, _, err := program.Eval(map[string]any{"request": request})
+				if err != nil || result != types.Bool((candidate == group) == bound) {
+					t.Fatalf("%s: group %q matched %v: %v", hook.Name, candidate, result, err)
+				}
+			}
+		}
+	}
+	if len(expected) != 0 {
+		t.Fatalf("missing webhook configurations: %v", expected)
+	}
+}
 
 // Exercise the deployed exclusion as well as the validator: only identity pods,
 // recognized by their service account, skip admission, and never for

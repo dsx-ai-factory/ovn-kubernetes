@@ -165,6 +165,19 @@
           "type": "boolean",
           "description": "Whether or not enable ovnkube identity webhook"
         },
+        "dpuWorkloadGroup": {
+          "type": "string",
+          "description": "Exact host API group for DPU workloads with an authenticated k8s.ovn.org/dpu-serial. An empty value uses the host cluster's ovn-node-dpu service account.",
+          "not": {
+            "enum": [
+              "system:nodes",
+              "system:ovn-nodes",
+              "system:ovn-node-dpu-hosts",
+              "system:authenticated",
+              "system:serviceaccounts"
+            ]
+          }
+        },
         "hybridOverlaySubnetWriters": {
           "type": [
             "array",

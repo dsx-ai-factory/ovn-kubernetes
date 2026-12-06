@@ -120,6 +120,69 @@ admission can still authorize DPU A's workload to write to Host A's resources.
    returning Host A to service with a replacement, verify that the displayed
    serial matches that card.
 
+### Authenticating the DPU workload
+
+Set `global.dpuWorkloadGroup` on the host cluster to one exact Kubernetes
+group, for example `ovn:dpu`. This selects the group as the subject of the
+remote DPU's RBAC bindings and sets the identity webhook's
+`--extra-allowed-dpu-group`. Each member must authenticate with exactly one
+`k8s.ovn.org/dpu-serial` value in `userInfo.extra`. Use a group dedicated to
+this workload. Helm rejects `system:nodes`, `system:ovn-nodes`,
+`system:ovn-node-dpu-hosts`, `system:authenticated`, and `system:serviceaccounts`.
+These groups would route writes from kubelets, full-mode OVN node agents,
+DPU-host agents, or service accounts to the DPU webhook.
+`global.ovnNodeExtraGroups` grants separate node-role permissions.
+
+Helm installs the matching RBAC bindings, webhook rules, and UplinkState
+admission policy. If you deploy `ovnkube-identity` without Helm, include those
+resources in your manifests when enabling `--extra-allowed-dpu-group`.
+The chart routes group requests to `/dpu/node`, `/dpu/pod` and `/dpu/uplinkstate` with
+`failurePolicy: Fail`, including status-only writes to identity Pods.
+
+The host API server must derive the group and serial from credentials issued
+to the OVN workload on that physical DPU. For example, the following JWT
+authenticator accepts an attested subject of the form
+`spiffe://example.test/dpu/<serial>/ovnkube-node`. Substitute the issuer,
+audience and workload path used by your deployment. The issuer must bind each
+serial to the corresponding DPU.
+
+```yaml
+apiVersion: apiserver.config.k8s.io/v1
+kind: AuthenticationConfiguration
+jwt:
+  - issuer:
+      url: https://issuer.example.test
+      audiences: ["ovn-host-api"]
+    claimValidationRules:
+      - expression: "claims.sub.matches('^spiffe://example[.]test/dpu/[a-zA-Z0-9]+/ovnkube-node$')"
+        message: "expected an OVN DPU workload subject"
+    claimMappings:
+      username:
+        expression: "claims.sub"
+      groups:
+        expression: "['ovn:dpu']"
+      extra:
+        - key: k8s.ovn.org/dpu-serial
+          valueExpression: "claims.sub.split('/')[4].lowerAscii()"
+```
+
+For a Node update, admission reads the serial from the stored Node. For a
+Pod update, it looks up the Node named in the stored Pod's `spec.nodeName`.
+For an UplinkState it looks up `spec.nodeName` and requires the canonical
+object name. A missing host or a missing, malformed or mismatched serial
+denies the write. The DPU can publish its gateway and chassis annotations,
+Pod connection status and node-name label, and the Pod network entries it
+owns. The host retains ownership of the binding (the `k8s.ovn.org/dpu-serial`
+annotation it writes on its own Node to identify the attached DPU) and
+localnet DHCP entries.
+The check covers Node, Pod and UplinkState writes. DPU health leases and
+other controller permissions are governed by their existing RBAC rules.
+
+**TBA — DPU health Lease ownership.** The shared DPU role currently allows
+one DPU to renew another host's health Lease. Extend admission to require
+that a DPU creating or updating `ovn-dpu-<host-node-name>` has an
+authenticated serial matching the serial on that host Node.
+
 ## UplinkState Ownership
 
 When node identity is enabled, a full-mode or DPU-host certificate may create
@@ -127,12 +190,23 @@ or update an `UplinkState` whose `spec.nodeName` matches its node name.
 A `ValidatingAdmissionPolicy` enforces update ownership and unchanged finalizers
 inside the API server. The CRD makes both spec identity fields immutable.
 The policy also preserves owner references, allowing only the owning node to
-set `blockOwnerDeletion` to `false` on existing references. All updates,
-including patches and server-side apply, avoid the identity webhook.
+set `blockOwnerDeletion` to `false` on existing references.
+
+For example, when a full-mode or DPU-host agent updates `blue.host-a` using
+its node certificate, the API server compares the node name in the authenticated
+username with the stored UplinkState's `spec.nodeName` (`host-a`). These
+certificate-based updates, including patches and server-side apply, avoid the
+identity webhook. When a remote DPU in the configured workload group updates
+the same object, the API server also calls `/dpu/uplinkstate`. The webhook
+reads the `host-a` Node and requires its `k8s.ovn.org/dpu-serial` annotation
+to match the DPU's authenticated serial.
 
 The webhook validates the caller's node identity and the canonical object name,
-including hashed names, on creation. It does not look up Uplinks or Nodes or
-validate owner references. Nodes cannot set finalizers at creation.
+including hashed names, on creation. It does not look up Uplinks or validate
+owner references. It looks up a Node only when the caller is in the configured
+DPU workload group, to match the caller's authenticated serial against
+`k8s.ovn.org/dpu-serial` on the Node named by `spec.nodeName`.
+Nodes cannot set finalizers at creation.
 Administrators and `--extra-allowed-user` identities have no create or update
 exemption.
 
@@ -143,13 +217,18 @@ both pairs still compete for one object name.
 Nodes manage their own states. The admission policy rejects deletion of another
 node's state using the existing object's identity. Other RBAC-authorized callers
 can delete states, including cluster-manager when a Node is deleted and garbage
-collection when an Uplink is deleted. Deletes do not call the webhook.
+collection when an Uplink is deleted. Only callers in the configured DPU group
+require the identity webhook for updates and deletes.
 
 ## Validating Admission Webhook
 
-The feature introduces validating webhooks for pod creation, updates to `pods` and
-`pods/status`, creation and updates of `nodes`, including `nodes/status`, and
-creation of `uplinkstates`.
+The `/node` and `/pod` webhooks validate Node and Pod creation and updates,
+including status updates. The `/uplinkstate` webhook validates UplinkState
+creation.
+
+For members of `global.dpuWorkloadGroup`, the API server uses dedicated
+routes that also cover UplinkState updates and deletes. For the route list
+and serial checks, see [Authenticating the DPU workload](#authenticating-the-dpu-workload).
 
 For cluster-wide pod annotation protection, see [Security](security.md#protected-pod-annotations).
 

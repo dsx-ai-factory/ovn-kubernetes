@@ -44,6 +44,7 @@ type Config struct {
 	EnableHybridOverlay     bool
 	EnableMultiNetwork      bool
 	ExtraAllowedUsers       []string
+	DPUWorkloadGroup        string
 	CSRAcceptanceConditions []csrapprover.CSRAcceptanceCondition
 	PodAdmissionConditions  []ovnwebhook.PodAdmissionConditionOption
 	CertDir                 string
@@ -89,9 +90,10 @@ func Run(ctx context.Context, restCfg *rest.Config, config Config) error {
 
 	nodeLister := listers.NewNodeLister(nodeInformer.GetIndexer())
 
+	nodeValidator := ovnwebhook.NewNodeAdmissionWebhook(nodeLister, config.EnableHybridOverlay, config.ExtraAllowedUsers...)
 	nodeWebhook := admission.WithValidator(
 		scheme.Scheme,
-		ovnwebhook.NewNodeAdmissionWebhook(nodeLister, config.EnableHybridOverlay, config.ExtraAllowedUsers...),
+		nodeValidator,
 	).WithRecoverPanic(true)
 
 	nodeHandler, err := admission.StandaloneWebhook(
@@ -133,9 +135,10 @@ func Run(ctx context.Context, restCfg *rest.Config, config Config) error {
 		}()
 	}
 
+	podValidator := ovnwebhook.NewPodAdmissionWebhook(nodeLister, nadLister, nadSynced, config.PodAdmissionConditions, config.ExtraAllowedUsers...)
 	podWebhook := admission.WithValidator(
 		scheme.Scheme,
-		ovnwebhook.NewPodAdmissionWebhook(nodeLister, nadLister, nadSynced, config.PodAdmissionConditions, config.ExtraAllowedUsers...),
+		podValidator,
 	).WithRecoverPanic(true)
 	podHandler, err := admission.StandaloneWebhook(
 		podWebhook,
@@ -161,6 +164,34 @@ func Run(ctx context.Context, restCfg *rest.Config, config Config) error {
 		return fmt.Errorf("failed to setup the UplinkState admission webhook: %w", err)
 	}
 	webhookMux.Handle("/uplinkstate", uplinkStateHandler)
+
+	if config.DPUWorkloadGroup != "" {
+		// Give DPU requests distinct URLs. During a DaemonSet rollout, an
+		// ovnkube-identity replica without these handlers returns 404, so the
+		// API server rejects the write (failurePolicy: Fail). Even when the
+		// handler exists, its configured group can differ from the group in
+		// the API server's webhook rule. Each DPU validator therefore checks
+		// that the caller belongs to its own configured group.
+		dpu := &ovnwebhook.DPUAdmission{Group: config.DPUWorkloadGroup, Nodes: kubeClient.CoreV1().Nodes()}
+		dpuNode, dpuPod := *nodeValidator, *podValidator
+		dpuNode.DPU, dpuPod.DPU = dpu, dpu
+		for _, route := range []struct {
+			path string
+			hook *admission.Webhook
+		}{
+			{"node", admission.WithValidator(scheme.Scheme, &dpuNode)},
+			{"pod", admission.WithValidator(scheme.Scheme, &dpuPod)},
+			{"uplinkstate", admission.WithValidator(uplinkscheme.Scheme, &ovnwebhook.UplinkStateAdmission{DPU: dpu})},
+		} {
+			handler, err := admission.StandaloneWebhook(route.hook.WithRecoverPanic(true), admission.StandaloneOptions{
+				Logger: logger.WithName("dpu-" + route.path), MetricsPath: "dpu-" + route.path,
+			})
+			if err != nil {
+				return fmt.Errorf("setting up DPU %s webhook: %w", route.path, err)
+			}
+			webhookMux.Handle("/dpu/"+route.path, handler)
+		}
+	}
 
 	nadWebhook := admission.WithValidator(
 		nadscheme.Scheme,

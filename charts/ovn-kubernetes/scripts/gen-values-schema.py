@@ -188,6 +188,16 @@ def main():
         },
     }
     require_condition_tags(schema)
+    # These groups would route writes from other identities to the DPU webhook.
+    schema["properties"]["global"]["properties"]["dpuWorkloadGroup"]["not"] = {
+        "enum": [
+            "system:nodes",
+            "system:ovn-nodes",
+            "system:ovn-node-dpu-hosts",
+            "system:authenticated",
+            "system:serviceaccounts",
+        ]
+    }
 
     unused = sorted(set(ARRAY_ITEM_TYPES) - APPLIED_ARRAY_ITEM_TYPES)
     if unused:

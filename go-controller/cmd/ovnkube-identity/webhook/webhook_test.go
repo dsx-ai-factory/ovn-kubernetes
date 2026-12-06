@@ -20,6 +20,7 @@ import (
 	configv1 "github.com/openshift/api/config/v1"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,6 +33,7 @@ import (
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/cmd/ovnkube-identity/webhook"
 	uplinkv1alpha1 "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/crd/uplink/v1alpha1"
 	ovntesting "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/testing"
+	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/util"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -73,6 +75,63 @@ var _ = Describe("Run", func() {
 
 	It("should always register the \"/node\" webhook endpoint", func() {
 		assertWebhookRequestSuccess(config.Host, config.Port, "node", createNodeAdmissionReviewJSON())
+	})
+
+	It("serves DPU endpoints only when a workload group is configured", func() {
+		waitForServerReady(config.Host, config.Port)
+		response, err := createWebhookClient().Post("https://"+net.JoinHostPort(config.Host, strconv.Itoa(config.Port))+"/dpu/node",
+			"application/json", bytes.NewReader(createNodeAdmissionReviewJSON()))
+		Expect(err).NotTo(HaveOccurred())
+		defer response.Body.Close()
+		Expect(response.StatusCode).To(Equal(http.StatusNotFound))
+	})
+
+	Context("with a DPU workload group", func() {
+		var host *corev1.Node
+
+		BeforeEach(func() {
+			host = &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "host", Annotations: map[string]string{util.OVNNodeDPUSerial: "sn1"}}}
+			config.DPUWorkloadGroup = "ovn:dpu, agents"
+			config.NewKubernetesClient = func(_ *rest.Config) (kubernetes.Interface, error) {
+				return k8sfake.NewClientset(host), nil
+			}
+		})
+
+		It("requires the authenticated serial at every DPU endpoint", func() {
+			waitForServerReady(config.Host, config.Port)
+			client := createWebhookClient()
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod"}, Spec: corev1.PodSpec{NodeName: host.Name}}
+			state := &uplinkv1alpha1.UplinkState{ObjectMeta: metav1.ObjectMeta{Name: "blue.host"},
+				Spec: uplinkv1alpha1.UplinkStateSpec{UplinkName: "blue", NodeName: host.Name}}
+			for _, tc := range []struct {
+				path   string
+				object runtime.Object
+			}{
+				{"node", host}, {"pod", pod}, {"uplinkstate", state},
+			} {
+				for _, serial := range []string{"sn1", "sn2"} {
+					request := &admissionv1.AdmissionReview{}
+					Expect(json.Unmarshal(createAdmissionReviewJSON(tc.object), request)).To(Succeed())
+					request.Request.Operation = admissionv1.Update
+					request.Request.OldObject = request.Request.Object
+					request.Request.UserInfo = authenticationv1.UserInfo{
+						Username: "workload", Groups: []string{config.DPUWorkloadGroup},
+						Extra: map[string]authenticationv1.ExtraValue{util.OVNNodeDPUSerial: {serial}},
+					}
+					payload, err := json.Marshal(request)
+					Expect(err).NotTo(HaveOccurred())
+					response, err := client.Post("https://"+net.JoinHostPort(config.Host, strconv.Itoa(config.Port))+"/dpu/"+tc.path,
+						"application/json", bytes.NewReader(payload))
+					Expect(err).NotTo(HaveOccurred())
+					review := &admissionv1.AdmissionReview{}
+					err = json.NewDecoder(response.Body).Decode(review)
+					response.Body.Close()
+					Expect(err).NotTo(HaveOccurred())
+					Expect(review.Response).NotTo(BeNil())
+					Expect(review.Response.Allowed).To(Equal(serial == "sn1"), "%s: %v", tc.path, review.Response.Result)
+				}
+			}
+		})
 	})
 
 	It("registers the UplinkState validator and rejects unauthorized writes", func() {

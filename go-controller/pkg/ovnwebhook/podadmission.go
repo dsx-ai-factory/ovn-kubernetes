@@ -114,10 +114,10 @@ func InitPodAdmissionConditionOptions(fileName string) (podAdmissions []PodAdmis
 	return podAdmissions, nil
 }
 
-// PodAdmission validates pod updates for the node identities: ovnkube-node, the
-// identities configured through PodAdmissionConditionOption and the extra allowed
-// users. Everyone else is only prevented from changing ovnkube-node annotations.
+// PodAdmission restricts node agents and bound DPUs to their scheduled Pods.
+// It also enforces external per-node rules and protects OVN annotations.
 type PodAdmission struct {
+	DPU               *DPUAdmission // Set only on the dedicated DPU webhook.
 	nodeLister        listers.NodeLister
 	nadLister         nadlisters.NetworkAttachmentDefinitionLister
 	nadSynced         cache.InformerSynced
@@ -146,6 +146,9 @@ func NewPodAdmissionWebhook(nodeLister listers.NodeLister, nadLister nadlisters.
 
 // ValidateCreate reserves protected pod annotations for post-creation network setup.
 func (p PodAdmission) ValidateCreate(_ context.Context, pod *corev1.Pod) (warnings admission.Warnings, err error) {
+	if p.DPU != nil {
+		return nil, fmt.Errorf("DPU workloads may only update existing, scheduled pods")
+	}
 	// Protected annotations are written by network components after creation.
 	// No creator, including a controller copying a pod template, may supply them.
 	for key := range pod.Annotations {
@@ -173,6 +176,15 @@ func (p PodAdmission) ValidateUpdate(ctx context.Context, oldPod, newPod *corev1
 		return nil, err
 	}
 	identity, podAdmission, nodeName := checkNodeIdentity(p.podAdmissions, req.UserInfo)
+	if p.DPU != nil {
+		if err := p.DPU.checkHost(ctx, req.UserInfo, oldPod.Spec.NodeName); err != nil {
+			return nil, err
+		}
+		identity = dpuIdentity
+		if podAdmission == nil {
+			nodeName = oldPod.Spec.NodeName
+		}
+	}
 
 	changes := mapDiff(oldPod.Annotations, newPod.Annotations)
 	changedKeys := maps.Keys(changes)
@@ -185,11 +197,11 @@ func (p PodAdmission) ValidateUpdate(ctx context.Context, oldPod, newPod *corev1
 		}
 	}
 
-	// Full-mode and DPU-host node certificates, and callers matched by a configured
-	// Pod admission condition, identify a writer for a specific node. On every
-	// update, the Pod must be assigned to that node both before and after the
-	// update. The field checks below must still reject changes to Pod status
-	// even when all annotations stay the same.
+	// Full-mode and DPU-host node certificates, bound DPUs, and callers matched
+	// by a configured Pod admission condition identify a writer for a specific
+	// node. On every update, the Pod must be assigned to that node both before
+	// and after the update. The field checks below must still reject changes
+	// to Pod status even when all annotations stay the same.
 	//
 	// For other callers, this webhook only checks changes to protected annotations.
 	// If any changed, the username must be in extraAllowedUsers and the changes
@@ -215,15 +227,18 @@ func (p PodAdmission) ValidateUpdate(ctx context.Context, oldPod, newPod *corev1
 		nodeName = newPod.Spec.NodeName
 	}
 
-	// Both full-mode and DPU-host node certificates may update pod-networks.
+	// The full-mode, DPU-host, and DPU agents may update their entries in pod-networks.
 	// The DPU host also writes dpu.connection-details so the DPU can configure
 	// the Pod's interface. The DPU reports the result in dpu.connection-status.
-	// Reject the update if it changes any annotation outside the caller's set.
-	// The checks below validate the individual network entries in pod-networks.
-	if identity != "" {
+	// A DPU caller can also match a configured Pod admission condition. Its
+	// allowlist was checked above and excludes protected OVN annotations.
+	// Applying the built-in list too would reject every configured key.
+	if identity != "" && podAdmission == nil {
 		allowed := sets.New(types.OvnPodAnnotationName)
 		if identity == dpuHostIdentity {
 			allowed.Insert(util.DPUConnectionDetailsAnnot)
+		} else if identity == dpuIdentity {
+			allowed.Insert(util.DPUConnectionStatusAnnot)
 		}
 		if !allowed.HasAll(changedKeys...) {
 			return nil, fmt.Errorf("%s on node: %q is not allowed to set the following annotations on pod: %q: %v",
@@ -231,11 +246,18 @@ func (p PodAdmission) ValidateUpdate(ctx context.Context, oldPod, newPod *corev1
 		}
 	}
 
-	// For full-mode nodes, the pod-networks check in interconnectPodAnnotations
-	// covers only the default network entry. Check changed user-defined network
-	// entries against their NADs here so the node preserves allocations made by
-	// the cluster manager. DPU-host updates use checkDPUHostPodNetworks further below.
-	if _, changed := changes[types.OvnPodAnnotationName]; changed && identity == fullNodeIdentity && p.nadLister != nil {
+	// The pod-networks check in interconnectPodAnnotations checks Pod IPs
+	// against the assigned node's subnets only for the default network.
+	// For each changed user-defined network entry, use the topology and IPAM
+	// settings in its NAD to determine who may write it. Full-mode nodes and
+	// remote DPUs must preserve entries that cluster manager allocates on
+	// layer2 networks and on localnet networks with configured subnets and
+	// non-DHCP IPAM.
+	//
+	// In split mode, the DPU host writes the localnet DHCP entries for the
+	// Pod's selected attachments. The remote DPU must preserve those entries.
+	// checkDPUHostPodNetworks below validates changes made by the DPU host.
+	if _, changed := changes[types.OvnPodAnnotationName]; changed && (identity == dpuIdentity || (identity == fullNodeIdentity && p.nadLister != nil)) {
 		if err := p.checkNodeNetworkEntries(oldPod, newPod); err != nil {
 			return nil, fmt.Errorf("user: %q is not allowed to set %s on pod %q: %v",
 				req.UserInfo.Username, types.OvnPodAnnotationName, newPod.Name, err)
@@ -255,8 +277,9 @@ func (p PodAdmission) ValidateUpdate(ctx context.Context, oldPod, newPod *corev1
 
 	// A caller outside the per-node rules reaches this point only if its username
 	// is in extraAllowedUsers and its protected annotation changes passed validation.
-	// The remaining checks on Pod metadata, spec, and status apply only to full-mode
-	// nodes, DPU hosts, and writers matched by a configured Pod admission condition.
+	// The remaining checks on Pod metadata, spec, and status apply only to
+	// full-mode nodes, DPU hosts, remote DPUs bound to the Pod's node, and
+	// writers matched by a configured Pod admission condition.
 	if !isNodeScopedWriter {
 		return nil, nil
 	}
@@ -266,8 +289,14 @@ func (p PodAdmission) ValidateUpdate(ctx context.Context, oldPod, newPod *corev1
 	// Ignore .ManagedFields fields which are modified on every update.
 	oldPodCopy := oldPod.DeepCopy()
 	newPodCopy := newPod.DeepCopy()
-	// Downstream controllers label their own-node pods for node-based selection.
-	if identity == fullNodeIdentity && newPod.Labels[util.OvnPodNodeNameLabel] == nodeName {
+	// The OVN default network controller copies spec.nodeName to the
+	// k8s.ovn.org/nodeName label so tools such as ovn-sdn-debug can select
+	// Pods by node. The controller runs on the node in full mode and on the
+	// DPU in split mode, where it labels Pods scheduled on its bound host.
+	// Allow either controller to add or correct the label to that node name.
+	// A writer matched by a configured Pod admission condition is limited to
+	// its allowed annotations, even if it also authenticates as a DPU.
+	if (identity == fullNodeIdentity || (identity == dpuIdentity && podAdmission == nil)) && newPod.Labels[util.OvnPodNodeNameLabel] == nodeName {
 		if oldPodCopy.Labels == nil {
 			oldPodCopy.Labels = map[string]string{}
 		}
@@ -286,21 +315,60 @@ func (p PodAdmission) ValidateUpdate(ctx context.Context, oldPod, newPod *corev1
 	return nil, nil
 }
 
-// checkNodeNetworkEntries validates the entries of networks other than the
-// default one that ovnkube-node changes in the pod network annotation. Other
-// zones and cluster manager act on these entries, so a node must not be able
-// to claim addresses it was not given:
-//   - cluster manager allocates on layer2 networks and on localnet networks
-//     with IPAM, so ovnkube-node may not add, change or remove those entries.
-//   - layer3 entries, and localnet entries without IPAM or with DHCP IPAM,
-//     are written on the node and are not validated here.
+// checkNodeNetworkEntries checks which user-defined network entries a full-mode
+// node or a bound remote DPU may change in the Pod's pod-networks annotation.
+// Each entry describes one attachment. For each entry added, changed, or
+// removed, checkChangedNetworkEntries looks up the NetworkAttachmentDefinition
+// (NAD) to determine who writes it. The default network is checked separately.
+//
+//   - Cluster manager allocates layer2 entries and localnet entries with
+//     configured subnets and non-DHCP IPAM. Both callers must preserve them
+//     so the Pod cannot claim an address that cluster manager never assigned.
+//   - Full-mode nodes and remote DPUs may write layer3 entries and localnet
+//     entries without IPAM.
+//   - For localnet DHCP, the full-mode node may write the entry. In split
+//     mode, the DPU host records the DHCP lease, so the remote DPU must
+//     preserve that entry even on a Pod scheduled on its bound host.
 func (p PodAdmission) checkNodeNetworkEntries(oldPod, newPod *corev1.Pod) error {
-	// An unreadable old value marks every entry as changed.
+	if p.DPU != nil {
+		// This is the remote DPU webhook. Decode each entry as a map so the
+		// comparison includes fields this version of the webhook does not
+		// recognize. For example, removing a field from a host-owned DHCP
+		// entry must count as a change even if the typed decoder ignores it.
+		readEntries := func(pod *corev1.Pod) (map[string]podNetworkEntry, error) {
+			// An absent annotation means there are no entries on this side
+			// of the update. A present annotation must decode successfully.
+			if value, ok := pod.Annotations[types.OvnPodAnnotationName]; ok {
+				return podNetworkEntries(value)
+			}
+			return nil, nil
+		}
+		// Reject the update if either version is unreadable. Without both
+		// sets of entries we cannot tell whether the DPU preserved entries
+		// owned by the host or cluster manager.
+		oldEntries, err := readEntries(oldPod)
+		if err != nil {
+			return err
+		}
+		newEntries, err := readEntries(newPod)
+		if err != nil {
+			return err
+		}
+		return checkChangedNetworkEntries(p, oldEntries, newEntries)
+	}
+	// Full-mode nodes keep the existing comparison of known annotation fields.
+	// If the stored annotation is unreadable, treat it as empty so the node
+	// can repair it. Each proposed user-defined entry then goes through the
+	// ownership check as an addition. An unreadable proposed value is rejected.
 	oldNetworks, _ := util.UnmarshalPodAnnotationAllNetworks(oldPod.Annotations)
 	newNetworks, err := util.UnmarshalPodAnnotationAllNetworks(newPod.Annotations)
 	if err != nil {
 		return err
 	}
+	return checkChangedNetworkEntries(p, oldNetworks, newNetworks)
+}
+
+func checkChangedNetworkEntries[T any](p PodAdmission, oldNetworks, newNetworks map[string]T) error {
 	nadKeys := sets.KeySet(oldNetworks).Union(sets.KeySet(newNetworks))
 	nadKeys.Delete(types.DefaultNetworkName)
 	for _, nadKey := range sets.List(nadKeys) {
@@ -322,6 +390,9 @@ func (p PodAdmission) checkNodeNetworkEntries(oldPod, newPod *corev1.Pod) error 
 		case types.Layer2Topology:
 			return fmt.Errorf("the %s entry of layer2 network %q is allocated by cluster manager", nadKey, netConf.Name)
 		case types.LocalnetTopology:
+			if p.DPU != nil && netConf.IPAM.Type == types.IPAMTypeDHCP {
+				return fmt.Errorf("the %s DHCP entry of localnet network %q is owned by the DPU host", nadKey, netConf.Name)
+			}
 			if netConf.Subnets != "" && netConf.IPAM.Type != types.IPAMTypeDHCP {
 				return fmt.Errorf("the %s entry of localnet network %q is allocated by cluster manager", nadKey, netConf.Name)
 			}

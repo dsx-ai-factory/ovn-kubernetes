@@ -144,7 +144,8 @@ global:
 The chart does not create the ConfigMap. Changes to this ConfigMap are applied
 automatically. The full-mode node already has ConfigMap read access. On a DPU
 host cluster, enabling the feature binds the namespace's ConfigMap reader Role
-to the `ovn-node-dpu` service account.
+to the group named by `global.dpuWorkloadGroup`. When that value is empty,
+the chart binds the Role to the `ovn-node-dpu` service account.
 The namespace `global.namespace` must match the controller's `ovn-config-namespace`.
 
 A ValidatingAdmissionPolicy and binding protect creation, updates (including

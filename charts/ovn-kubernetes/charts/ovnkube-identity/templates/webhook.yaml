@@ -4,6 +4,8 @@ SPDX-License-Identifier: Apache-2.0
 */ -}}
 # Create self signed CA and webhook cert
 # NOTE: The CA and certificate are not renewed after they expire, this should only be used in development environments
+{{- $dpuGroup := .Values.global.dpuWorkloadGroup }}
+{{- $dpuRequest := include "ovnkube-identity.dpuGroupMatch" . }}
 {{- $ca := genCA "self-signed-ca" 400 }}
 {{- $cert := genSignedCert "localhost" nil (list "localhost") 365 $ca }}
 ---
@@ -31,6 +33,10 @@ webhooks:
     sideEffects: None
     failurePolicy: Fail
     matchConditions:
+      {{- if $dpuGroup }}
+      - name: outside-dpu-workload-group
+        expression: {{ printf "!(%s)" $dpuRequest | quote }}
+      {{- end }}
       # Check all node credentials to enforce metadata/status restrictions.
       # Other callers need validation only when OVN annotations change.
       - name: ovn-node-or-annotation-change
@@ -61,6 +67,9 @@ webhooks:
         apiVersions: ["v1"]
         resources: ["nodes/status"]
         scope: "Cluster"
+{{- if $dpuGroup }}
+{{- include "ovnkube-identity.boundDPUWebhook" (dict "path" "node" "ca" $ca.Cert "match" $dpuRequest "apiGroup" "" "version" "v1" "resources" (list "nodes" "nodes/status") "operations" (list "CREATE" "UPDATE")) | nindent 2 }}
+{{- end }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingWebhookConfiguration
@@ -74,6 +83,10 @@ webhooks:
     admissionReviewVersions: ['v1']
     sideEffects: None
     matchConditions:
+      {{- if $dpuGroup }}
+      - name: outside-dpu-workload-group
+        expression: {{ printf "!(%s)" $dpuRequest | quote }}
+      {{- end }}
       # Avoid a bootstrap dependency on the identity webhook for its own pods:
       # when all identity pods are down, writes to them must not wait for the
       # webhook. Identity pods are recognized by their service account, which
@@ -98,6 +111,9 @@ webhooks:
         apiVersions: ["*"]
         resources: ["pods", "pods/status"]
         scope: "*"
+{{- if $dpuGroup }}
+{{- include "ovnkube-identity.boundDPUWebhook" (dict "path" "pod" "ca" $ca.Cert "match" $dpuRequest "apiGroup" "" "version" "v1" "resources" (list "pods" "pods/status") "operations" (list "CREATE" "UPDATE")) | nindent 2 }}
+{{- end }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingWebhookConfiguration
@@ -117,6 +133,12 @@ webhooks:
         apiVersions: ["v1alpha1"]
         resources: ["uplinkstates"]
         scope: "Cluster"
+{{- if $dpuGroup }}
+    matchConditions:
+      - name: outside-dpu-workload-group
+        expression: {{ printf "!(%s)" $dpuRequest | quote }}
+{{- include "ovnkube-identity.boundDPUWebhook" (dict "path" "uplinkstate" "ca" $ca.Cert "match" $dpuRequest "apiGroup" "k8s.ovn.org" "version" "v1alpha1" "resources" (list "uplinkstates") "operations" (list "CREATE" "UPDATE" "DELETE")) | nindent 2 }}
+{{- end }}
 {{- if eq (hasKey .Values.global "secureNADNames" | ternary .Values.global.secureNADNames true) true }}
 ---
 apiVersion: admissionregistration.k8s.io/v1

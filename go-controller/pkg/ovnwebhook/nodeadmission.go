@@ -85,8 +85,17 @@ var dpuHostNodeAnnotations = sets.New(
 	util.OvnNodeManagementPort, util.OVNNodeSecondaryHostEgressIPs, util.OvnNodeZoneName,
 )
 
+// The remote controller owns OVS, encapsulation, the gateway, and the
+// interconnect topology annotation on the host Node.
+var dpuNodeAnnotations = sets.New(
+	util.OvnNodeChassisID, util.OVNNodeEncapIPs, util.OVNNodeVTEPs, util.OvnNodeIfAddr,
+	util.OvnNodeL3GatewayConfig, util.OvnNodeManagementPortMacAddresses, util.OVNNodeBridgeEgressIPs,
+	util.OvnNodeGatewayMtuSupport, util.Layer2TopologyVersion,
+)
+
 type NodeAdmission struct {
 	nodeLister        listers.NodeLister
+	DPU               *DPUAdmission // Set only on the dedicated DPU webhook.
 	annotationChecks  map[string]checkNodeAnnot
 	annotationKeys    sets.Set[string]
 	extraAllowedUsers sets.Set[string]
@@ -117,7 +126,7 @@ func (p NodeAdmission) ValidateCreate(ctx context.Context, node *corev1.Node) (w
 	if _, present := node.Annotations[util.OVNNodeDPUSerial]; present {
 		return nil, fmt.Errorf("%s must not be supplied on node creation", util.OVNNodeDPUSerial)
 	}
-	if identity, _ := nodeCertificateIdentity(req.UserInfo.Username); identity != "" {
+	if identity, _ := nodeCertificateIdentity(req.UserInfo.Username); identity != "" || p.DPU != nil {
 		// Node credentials only have update permissions on nodes/status.
 		return nil, fmt.Errorf("user %q is not allowed to create nodes", req.UserInfo.Username)
 	}
@@ -136,6 +145,12 @@ func (p NodeAdmission) ValidateUpdate(ctx context.Context, oldNode, newNode *cor
 		return nil, err
 	}
 	identity, nodeName := nodeCertificateIdentity(req.UserInfo.Username)
+	if p.DPU != nil {
+		if err := p.DPU.checkBinding(req.UserInfo, oldNode); err != nil {
+			return nil, err
+		}
+		identity, nodeName = dpuIdentity, oldNode.Name
+	}
 
 	changes := mapDiff(oldNode.Annotations, newNode.Annotations)
 	changedKeys := slices.Collect(maps.Keys(changes))
@@ -180,9 +195,8 @@ func (p NodeAdmission) ValidateUpdate(ctx context.Context, oldNode, newNode *cor
 		}
 	}
 
-	// The remaining checks restrict full-mode and DPU-host agents to the fields
-	// they may update on their own Node. For other callers, the annotation
-	// checks above complete validation.
+	// Full-mode agents, DPU hosts and bound DPUs each own a subset of the
+	// fields on their Node. Other callers have completed annotation validation.
 	if identity == "" {
 		return nil, nil
 	}
@@ -195,7 +209,9 @@ func (p NodeAdmission) ValidateUpdate(ctx context.Context, oldNode, newNode *cor
 	// mode, the only permitted change to primary-dpu-host-addr is removal, so
 	// the agent can clear a stale address during startup.
 	allowed := p.annotationKeys
-	if identity == dpuHostIdentity {
+	if identity == dpuIdentity {
+		allowed = dpuNodeAnnotations
+	} else if identity == dpuHostIdentity {
 		allowed = dpuHostNodeAnnotations
 	} else if change, ok := changes[util.OVNNodePrimaryDPUHostAddr]; ok && change.action != removed {
 		return nil, fmt.Errorf("%s can only be removed by a full-mode node", util.OVNNodePrimaryDPUHostAddr)
@@ -250,7 +266,7 @@ func (p NodeAdmission) ValidateUpdate(ctx context.Context, oldNode, newNode *cor
 	}
 	if !apiequality.Semantic.DeepEqual(oldNodeShallowCopy.ObjectMeta, newNodeShallowCopy.ObjectMeta) ||
 		!apiequality.Semantic.DeepEqual(oldNodeShallowCopy.Status, newNodeShallowCopy.Status) ||
-		(identity == dpuHostIdentity && !apiequality.Semantic.DeepEqual(oldNode.Spec, newNode.Spec)) {
+		(identity != fullNodeIdentity && !apiequality.Semantic.DeepEqual(oldNode.Spec, newNode.Spec)) {
 		return nil, fmt.Errorf("%s on node: %q is not allowed to modify anything other than annotations", identity, nodeName)
 	}
 

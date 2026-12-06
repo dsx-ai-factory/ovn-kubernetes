@@ -17,11 +17,13 @@ spec:
     - name: newOwners
       expression: "request.operation == 'UPDATE' && has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []"
   validations:
-    # Status writes stay in-process, including patches and server-side apply.
+    # Certificate updates stay in-process. Every DPU-group update also
+    # requires a matching serial at the dedicated UplinkState webhook.
     - expression: >-
         request.operation != 'UPDATE' ||
         request.userInfo.username in ['system:ovn-node:' + oldObject.spec.nodeName,
-          'system:ovn-node-dpu-host:' + oldObject.spec.nodeName]
+          'system:ovn-node-dpu-host:' + oldObject.spec.nodeName] ||
+        ({{ include "ovnkube-identity.dpuGroupMatch" . }})
       message: "only the owning OVN node identity may write UplinkState"
       reason: Forbidden
     - expression: >-

@@ -173,3 +173,16 @@ ovn-node permissions. Keep the existing service-account/OVN identity subjects.
   apiGroup: rbac.authorization.k8s.io
 {{- end }}
 {{- end }}
+
+{{/* The remote DPU has one host-cluster credential source for all its roles. */}}
+{{- define "ovn-kubernetes.dpuWorkloadSubject" -}}
+{{- with .Values.global.dpuWorkloadGroup }}
+- kind: Group
+  name: {{ . | quote }}
+  apiGroup: rbac.authorization.k8s.io
+{{- else }}
+- kind: ServiceAccount
+  name: ovn-node-dpu
+  namespace: {{ .Values.global.namespace }}
+{{- end }}
+{{- end }}

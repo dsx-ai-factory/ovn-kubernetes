@@ -13,9 +13,11 @@ import (
 	uplinkutil "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/uplink"
 )
 
-// UplinkStateAdmission validates creation. The admission policy enforces
-// ownership and protects owner references on updates and deletion.
-type UplinkStateAdmission struct{}
+// UplinkStateAdmission validates creation and bound DPU operations. The
+// admission policy also protects finalizers and owner references on updates.
+type UplinkStateAdmission struct {
+	DPU *DPUAdmission // Set only on the dedicated DPU webhook.
+}
 
 // NewUplinkStateAdmissionWebhook creates the UplinkState creation validator.
 func NewUplinkStateAdmissionWebhook() *UplinkStateAdmission {
@@ -35,14 +37,23 @@ func (a UplinkStateAdmission) ValidateCreate(ctx context.Context, state *uplinkv
 	return nil, nil
 }
 
-// ValidateUpdate is outside the webhook rules; VAP validates updates.
-func (a UplinkStateAdmission) ValidateUpdate(_ context.Context, _, _ *uplinkv1alpha1.UplinkState) (admission.Warnings, error) {
-	return nil, nil
+// ValidateUpdate checks that the DPU is bound to the host named in the existing UplinkState's spec.nodeName.
+func (a UplinkStateAdmission) ValidateUpdate(ctx context.Context, oldState, newState *uplinkv1alpha1.UplinkState) (admission.Warnings, error) {
+	if a.DPU == nil {
+		return nil, nil // The admission policy handles ordinary updates.
+	}
+	if oldState.Spec != newState.Spec || oldState.Name != newState.Name {
+		return nil, fmt.Errorf("UplinkState identity is immutable")
+	}
+	return nil, a.validateWriter(ctx, oldState)
 }
 
-// ValidateDelete is outside the webhook rules; VAP enforces delete ownership.
-func (a UplinkStateAdmission) ValidateDelete(_ context.Context, _ *uplinkv1alpha1.UplinkState) (admission.Warnings, error) {
-	return nil, nil
+// ValidateDelete checks the DPU binding of the object being deleted.
+func (a UplinkStateAdmission) ValidateDelete(ctx context.Context, state *uplinkv1alpha1.UplinkState) (admission.Warnings, error) {
+	if a.DPU == nil {
+		return nil, nil // Includes RBAC-authorized garbage collection.
+	}
+	return nil, a.validateWriter(ctx, state)
 }
 
 func (a UplinkStateAdmission) validateWriter(ctx context.Context, state *uplinkv1alpha1.UplinkState) error {
@@ -50,12 +61,15 @@ func (a UplinkStateAdmission) validateWriter(ctx context.Context, state *uplinkv
 	if err != nil {
 		return err
 	}
+	if state.Name != uplinkutil.StateName(state.Spec.UplinkName, state.Spec.NodeName) {
+		return fmt.Errorf("UplinkState name must match its Uplink and node identity")
+	}
+	if a.DPU != nil {
+		return a.DPU.checkHost(ctx, req.UserInfo, state.Spec.NodeName)
+	}
 	identity, nodeName := nodeCertificateIdentity(req.UserInfo.Username)
 	if identity == "" || nodeName == "" || nodeName != state.Spec.NodeName {
 		return fmt.Errorf("only the owning OVN node identity may write UplinkState %q", state.Name)
-	}
-	if state.Name != uplinkutil.StateName(state.Spec.UplinkName, state.Spec.NodeName) {
-		return fmt.Errorf("UplinkState name must match its Uplink and node identity")
 	}
 	return nil
 }

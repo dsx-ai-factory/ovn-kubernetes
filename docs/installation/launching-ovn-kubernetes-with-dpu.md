@@ -38,7 +38,7 @@ tags:
   ovnkube-node-dpu-host: true      # Removing this line will also enable applying ovnkube-node-dpu-host subchart
   ovs-node: false                  # Disable ovs-node subchart, as OVS is already provided by the corresponding DPU
 global:
-  enableOvnKubeIdentity: false     # This feature is not supported currently for clusters with DPU/DPU-Hosts
+  enableOvnKubeIdentity: false     # Service-account deployment
 ```
 
 ovn-kubernetes image to be used in the containers should be provided in the image section
@@ -65,6 +65,50 @@ helm install ovn-kubernetes . -f values-single-node-zone.yaml
 ```
 
 ## Generating credentials for accessing this cluster from DPU
+
+### Per-DPU workload credentials
+
+When migrating a running cluster from the shared service account, schedule a
+maintenance window. Once the identity webhook runs, it can reject protected
+writes by the shared account even while that account still has its RBAC binding.
+
+1. Enable host certificates and publish the hardware serials with these host
+   chart values.
+
+   ```yaml
+   tags:
+     ovnkube-identity: true
+     ovnkube-node-dpu-host: true
+   global:
+     enableOvnKubeIdentity: true
+   ovnkube-node-dpu-host:
+     publishDPUSerial: true
+   ```
+
+2. Verify each host has the serial of its attached DPU and each serial
+   identifies a single host.
+
+   ```sh
+   kubectl get nodes -l k8s.ovn.org/dpu-host -o 'custom-columns=HOST:.metadata.name,SERIAL:.metadata.annotations.k8s\.ovn\.org/dpu-serial'
+   ```
+
+3. Set `global.dpuWorkloadGroup` to `"ovn:dpu"` in the host values. Installing
+   this change transfers the remote DPU role bindings from the service account
+   to the group. Wait for the identity DaemonSet and the
+   DPU webhook configurations on all host API servers before assigning the
+   group to workloads.
+4. Configure host API authentication to map the verified OVN workload to
+   that group and its hardware serial. Supply the corresponding host API
+   token to each DPU (for example, a unique SPIFFE token for each DPU's
+   OVN workload). With an injector, set
+   `ovnkube-single-node-zone-dpu.spiffeDerivedK8sToken.enabled` and
+   `k8sTokenFile` under the same section. Make the token file available to
+   both the init container and the controller before startup. Using each DPU's
+   credential, check the group and serial with `kubectl auth whoami -o yaml`.
+   For rollback, remove the group from authenticated workloads before removing
+   its validating webhooks. See [DPU serial binding](../features/infrastructure-security-controls/node-identity.md#dpu-serial-binding).
+
+### Shared service-account credentials
 
 With service-account authentication, the DPU agent uses a token for
 `ovn-node-dpu` in the **host cluster**. The host chart binds this account to the
@@ -175,13 +219,17 @@ Use values-single-node-zone-dpu.yaml for deploying the DPU cluster. Only the ovn
 Set the following field as specified.
 ```yaml
 global:
-  enableOvnKubeIdentity: false    # This feature is not supported currently for clusters with DPU/DPU-Hosts
+  enableOvnKubeIdentity: false    # The host cluster runs the identity webhook
 ```
 
 The following DPU Host cluster related information must be provided.
 ```yaml
 k8sAPIServer: "https://172.25.0.2:6443"
-k8sToken: ""       # Decoded token for ovn-node-dpu in the host cluster
+# Use the decoded ovn-node-dpu service-account token for shared credentials.
+# If the host sets global.dpuWorkloadGroup, use a per-DPU token that the host
+# API server maps to that group and this DPU's hardware serial.
+# Leave k8sToken empty when an injector supplies the token through k8sTokenFile.
+k8sToken: ""
 k8sCACertData: ""  # Base64-encoded CA certificate for the host API server
 podNetwork: "10.244.0.0/16/24"
 serviceNetwork: "10.96.0.0/16"

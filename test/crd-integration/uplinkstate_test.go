@@ -171,6 +171,8 @@ var _ = Describe("UplinkState ownership admission", func() {
 		Expect(err).NotTo(HaveOccurred())
 		policyYAML, bindingYAML, found := strings.Cut(string(policyTemplate), "\n---\n")
 		Expect(found).To(BeTrue())
+		// This fixture deploys the webhook and policy with the default empty DPU group.
+		policyYAML = strings.ReplaceAll(policyYAML, `{{ include "ovnkube-identity.dpuGroupMatch" . }}`, "false")
 		policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
 		policyBinding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
 		Expect(yaml.Unmarshal([]byte(policyYAML), policy)).To(Succeed())

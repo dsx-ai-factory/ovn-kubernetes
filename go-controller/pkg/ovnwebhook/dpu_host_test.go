@@ -198,22 +198,7 @@ func TestDPUHostDHCPAnnotations(t *testing.T) {
 	// large integers exactly as the webhook receives them.
 	entry := func(key, value string) string { return fmt.Sprintf("{%q:%s}", key, value) }
 	staged, leased := entry("ns/lan", dhcp), entry("ns/lan", lease)
-	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
-	for _, n := range []struct{ name, topology, settings string }{
-		{"lan", "localnet", `,"ipam":{"type":"dhcp"},"uplink":"physical"`},
-		{"static", "localnet", `,"subnets":"10.0.0.0/24"`},
-		{"invalid", "localnet", `,"subnets":"10.0.0.0/24","ipam":{"type":"dhcp"}`},
-		{"l2", "layer2", `,"subnets":"10.0.0.0/24"`},
-	} {
-		nad := &nadv1.NetworkAttachmentDefinition{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: n.name},
-			Spec: nadv1.NetworkAttachmentDefinitionSpec{Config: fmt.Sprintf(
-				`{"name":%q,"type":"ovn-k8s-cni-overlay","netAttachDefName":%q,"topology":%q%s}`,
-				n.name, "ns/"+n.name, n.topology, n.settings)}}
-		if err := indexer.Add(nad); err != nil {
-			t.Fatal(err)
-		}
-	}
-	lister := nadlisters.NewNetworkAttachmentDefinitionLister(indexer)
+	lister := splitNetworkLister(t)
 	validator := NewPodAdmissionWebhook(nil, lister, func() bool { return true }, nil)
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: "ns"}, Spec: corev1.PodSpec{NodeName: "host"}}
 	// Use the same Multus selection on both Pod versions and vary the reported
@@ -282,4 +267,24 @@ func TestDPUHostDHCPAnnotations(t *testing.T) {
 			validate(t, validator, pod, tc.selected, tc.old, tc.new, tc.allow)
 		})
 	}
+}
+
+func splitNetworkLister(t *testing.T) nadlisters.NetworkAttachmentDefinitionLister {
+	t.Helper()
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	for _, n := range []struct{ name, topology, settings string }{
+		{"lan", "localnet", `,"ipam":{"type":"dhcp"},"uplink":"physical"`},
+		{"static", "localnet", `,"subnets":"10.0.0.0/24"`},
+		{"invalid", "localnet", `,"subnets":"10.0.0.0/24","ipam":{"type":"dhcp"}`},
+		{"l2", "layer2", `,"subnets":"10.0.0.0/24"`},
+	} {
+		nad := &nadv1.NetworkAttachmentDefinition{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: n.name},
+			Spec: nadv1.NetworkAttachmentDefinitionSpec{Config: fmt.Sprintf(
+				`{"name":%q,"type":"ovn-k8s-cni-overlay","netAttachDefName":%q,"topology":%q%s}`,
+				n.name, "ns/"+n.name, n.topology, n.settings)}}
+		if err := indexer.Add(nad); err != nil {
+			t.Fatalf("add NAD fixture %s/%s: %v", nad.Namespace, nad.Name, err)
+		}
+	}
+	return nadlisters.NewNetworkAttachmentDefinitionLister(indexer)
 }
