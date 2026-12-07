@@ -64,7 +64,7 @@ spec:
 
     - alert: OvsDBdbSize
       expr: |
-        rate(ovs_ovsdb_db_size{namespace="ovn-kubernetes", job="ovnkube-node"}[15m]) * 5 * 60 / 1024 / 1024 > 1
+        delta(ovs_ovsdb_db_size{namespace="ovn-kubernetes", job="ovnkube-node"}[15m]) / 3 / 1024 / 1024 > 1
       for: 10m
       labels:
         severity: warning

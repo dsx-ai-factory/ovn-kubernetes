@@ -316,3 +316,58 @@ tests:
               message: |
                 Pod ovn-kubernetes/  ovnkube-controller container has not
                 updating the OVN northbound database for too long
+
+  - name: OvnKubeControllerLogFileGrowingTooFast - should detect sustained growth between rotations
+    interval: 1m
+    input_series:
+      - series: 'ovnkube_controller_logfile_size{namespace="ovn-kubernetes",job="ovnkube-node",pod="ovnkube-node-growth",logfile_name="ovnkube-controller.log"}'
+        # 10 MiB/min, rotating at 100 MiB every 10 minutes.
+        values: '0+10485760x9 0+10485760x9 0+10485760x9 0+0x9'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: OvnKubeControllerLogFileGrowingTooFast
+        exp_alerts: []
+      # At 14m, Prometheus 2.x includes the pre-rotation sample at 9m,
+      # while 3.x excludes it. Both versions have fired by 18m.
+      - eval_time: 18m
+        alertname: OvnKubeControllerLogFileGrowingTooFast
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: ovn-kubernetes
+              job: ovnkube-node
+              pod: ovnkube-node-growth
+              logfile_name: ovnkube-controller.log
+            exp_annotations:
+              message: |
+                Pod ovn-kubernetes/ ovnkube-node-growth active log file ovnkube-controller.log
+                grew by 50.00 MiB over the last 5 minutes
+      - eval_time: 20m
+        alertname: OvnKubeControllerLogFileGrowingTooFast
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: OvnKubeControllerLogFileGrowingTooFast
+        exp_alerts: []
+
+  - name: OvnKubeControllerLogFileGrowingTooFast - should remain inactive after a decrease
+    interval: 1m
+    input_series:
+      - series: 'ovnkube_controller_logfile_size{namespace="ovn-kubernetes",job="ovnkube-node",pod="ovnkube-node-shrink",logfile_name="ovnkube-controller.log"}'
+        values: '94371840+0x19 31457280+0x10'
+    promql_expr_test:
+      - expr: ALERTS{alertname="OvnKubeControllerLogFileGrowingTooFast"}
+        eval_time: 20m
+        exp_samples: []
+      - expr: ALERTS{alertname="OvnKubeControllerLogFileGrowingTooFast"}
+        eval_time: 23m
+        exp_samples: []
+
+  - name: OvnKubeControllerLogFileGrowingTooFast - should remain inactive at exactly 20 MiB per 5 minutes
+    interval: 1m
+    input_series:
+      - series: 'ovnkube_controller_logfile_size{namespace="ovn-kubernetes",job="ovnkube-node",pod="ovnkube-node-boundary",logfile_name="ovnkube-controller.log"}'
+        values: '0+4194304x20'
+    promql_expr_test:
+      - expr: ALERTS{alertname="OvnKubeControllerLogFileGrowingTooFast"}
+        eval_time: 15m
+        exp_samples: []

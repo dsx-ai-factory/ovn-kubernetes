@@ -129,17 +129,18 @@ spec:
          {{`The pod creation latency was {{ $value }}s on
           node {{ $labels.instance }} for the last 30 minutes is more than 20 seconds.`}}
 
+    # Keep the window and hold short enough to detect growth between typical rotations.
     - alert: OvnKubeControllerLogFileGrowingTooFast
       expr: |
-        rate(ovnkube_controller_logfile_size{namespace="ovn-kubernetes", job="ovnkube-node"}[15m]) * 5 * 60 / 1024 / 1024 > 20
-      for: 10m
+        delta(ovnkube_controller_logfile_size{namespace="ovn-kubernetes", job="ovnkube-node"}[5m]) / 1024 / 1024 > 20
+      for: 3m
       labels:
         severity: warning
         {{- include "alertRuleLabels" (merge (dict "labels" $ruleLabels "indent" 8) .) }}
       annotations:
        message: |
-         {{`Pod ovn-kubernetes/ {{ $labels.pod }} {{ $labels.logfile_name }} file size is
-         increasing {{ printf "%.2f" $value }} MB / 5 minutes`}}
+         {{`Pod ovn-kubernetes/ {{ $labels.pod }} active log file {{ $labels.logfile_name }}
+         grew by {{ printf "%.2f" $value }} MiB over the last 5 minutes`}}
 
     - alert: OvnKubeCNIRequestSuccessRateLow
       expr: |

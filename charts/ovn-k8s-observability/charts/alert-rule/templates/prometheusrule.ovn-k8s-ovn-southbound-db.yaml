@@ -41,7 +41,7 @@ spec:
 
     - alert: OvnSBDBDbSize
       expr: |
-        rate(ovn_db_db_size_bytes{namespace="ovn-kubernetes", db_name="OVN_Southbound"}[10m]) * 5 * 60 / 1024 / 1024 > 40
+        delta(ovn_db_db_size_bytes{namespace="ovn-kubernetes", db_name="OVN_Southbound"}[10m]) / 2 / 1024 / 1024 > 40
       for: 10m
       labels:
         severity: warning

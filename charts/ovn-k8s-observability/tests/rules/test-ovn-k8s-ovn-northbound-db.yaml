@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+rule_files:
+  - rules-ic.yaml
+evaluation_interval: 1m
+tests:
+  - name: OvnNBDBDbSize - should fire on sustained growth and recover
+    interval: 1m
+    input_series:
+      - series: 'ovn_db_db_size_bytes{namespace="ovn-kubernetes",pod="ovnkube-node-growth",db_name="OVN_Northbound"}'
+        values: '104857600+10485760x20 314572800+0x25'
+    promql_expr_test:
+      - expr: count by (alertstate) (ALERTS{alertname="OvnNBDBDbSize",alertstate="firing"})
+        eval_time: 20m
+        exp_samples:
+          - labels: '{alertstate="firing"}'
+            value: 1
+      - expr: ALERTS{alertname="OvnNBDBDbSize"}
+        eval_time: 40m
+        exp_samples: []
+
+  - name: OvnNBDBDbSize - should remain inactive after a decrease
+    interval: 1m
+    input_series:
+      - series: 'ovn_db_db_size_bytes{namespace="ovn-kubernetes",pod="ovnkube-node-shrink",db_name="OVN_Northbound"}'
+        values: '1048576000+0x19 524288000+0x20'
+    promql_expr_test:
+      - expr: ALERTS{alertname="OvnNBDBDbSize"}
+        eval_time: 25m
+        exp_samples: []

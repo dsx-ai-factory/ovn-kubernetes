@@ -566,3 +566,31 @@ tests:
               message: |
                 Pod ovn-kubernetes/ ovnkube-node-shared ovs-vswitchd process reports that
                 number of DP flows is 10002.00.
+
+  - name: OvsDBdbSize - should fire on sustained growth and recover
+    interval: 1m
+    input_series:
+      - series: 'ovs_ovsdb_db_size{namespace="ovn-kubernetes",job="ovnkube-node",pod="ovnkube-node-growth"}'
+        values: '104857600+1048576x20 125829120+0x25'
+    promql_expr_test:
+      - expr: count by (alertstate) (ALERTS{alertname="OvsDBdbSize",alertstate="firing"})
+        eval_time: 20m
+        exp_samples:
+          - labels: '{alertstate="firing"}'
+            value: 1
+      - expr: ALERTS{alertname="OvsDBdbSize"}
+        eval_time: 40m
+        exp_samples: []
+
+  - name: OvsDBdbSize - should remain inactive after a decrease
+    interval: 1m
+    input_series:
+      - series: 'ovs_ovsdb_db_size{namespace="ovn-kubernetes",job="ovnkube-node",pod="ovnkube-node-shrink"}'
+        values: '1048576000+0x19 524288000+0x20'
+    promql_expr_test:
+      - expr: ALERTS{alertname="OvsDBdbSize"}
+        eval_time: 25m
+        exp_samples: []
+      - expr: ALERTS{alertname="OvsDBdbSize",alertstate="firing"}
+        eval_time: 31m
+        exp_samples: []
