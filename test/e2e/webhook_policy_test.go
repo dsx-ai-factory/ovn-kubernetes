@@ -17,6 +17,7 @@ import (
 	"github.com/google/cel-go/common/types"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
 
@@ -66,7 +67,17 @@ func TestDPUWebhookRouting(t *testing.T) {
 		t.Fatalf("create CEL environment for webhook match conditions: %v", err)
 	}
 	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(rendered), 4096)
-	expected := map[string]bool{"node": true, "pod": true, "uplinkstate": true}
+	type dpuRule struct {
+		group, version string
+		resources      []string
+		operations     []admissionv1.OperationType
+	}
+	createUpdate := []admissionv1.OperationType{admissionv1.Create, admissionv1.Update}
+	expected := map[string]dpuRule{
+		"node":        {"", "v1", []string{"nodes", "nodes/status"}, createUpdate},
+		"pod":         {"", "v1", []string{"pods", "pods/status"}, createUpdate},
+		"uplinkstate": {"k8s.ovn.org", "v1alpha1", []string{"uplinkstates"}, []admissionv1.OperationType{admissionv1.Create, admissionv1.Update, admissionv1.Delete}},
+	}
 	for {
 		var config admissionv1.ValidatingWebhookConfiguration
 		if err := decoder.Decode(&config); err == io.EOF {
@@ -75,7 +86,8 @@ func TestDPUWebhookRouting(t *testing.T) {
 			t.Fatalf("decode rendered webhook YAML: %v", err)
 		}
 		resource := strings.TrimPrefix(config.Name, "ovn-kubernetes-admission-webhook-")
-		if !expected[resource] {
+		want, ok := expected[resource]
+		if !ok {
 			continue
 		}
 		delete(expected, resource)
@@ -87,6 +99,18 @@ func TestDPUWebhookRouting(t *testing.T) {
 			if bound && (hook.ClientConfig.URL == nil || *hook.ClientConfig.URL != "https://localhost:9443/dpu/"+resource ||
 				hook.FailurePolicy == nil || *hook.FailurePolicy != admissionv1.Fail || len(hook.MatchConditions) != 1) {
 				t.Fatalf("%s: expected a fail-closed DPU route selected by group alone", hook.Name)
+			}
+			if bound {
+				if len(hook.Rules) != 1 {
+					t.Fatalf("%s: expected one DPU rule, got %v", hook.Name, hook.Rules)
+				}
+				rule := hook.Rules[0]
+				if !sets.New(rule.APIGroups...).Equal(sets.New(want.group)) ||
+					!sets.New(rule.APIVersions...).Equal(sets.New(want.version)) ||
+					!sets.New(rule.Resources...).Equal(sets.New(want.resources...)) ||
+					!sets.New(rule.Operations...).Equal(sets.New(want.operations...)) {
+					t.Fatalf("%s: got rule %+v, want %+v", hook.Name, rule, want)
+				}
 			}
 			if len(hook.MatchConditions) == 0 {
 				t.Fatalf("%s: missing group condition", hook.Name)

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package crdintegration runs CRD and admission tests against kube-apiserver
-// and etcd. Run the suite with make -C test test-crd.
+// and etcd. Run the suite with Helm on PATH and make -C test test-crd.
 package crdintegration
 
 import (
@@ -17,6 +17,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -40,6 +41,7 @@ func TestCRDIntegration(t *testing.T) {
 
 var _ = BeforeSuite(func() {
 	scheme := k8sruntime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(apiextensionsv1.AddToScheme(scheme))
 	utilruntime.Must(egressfirewallv1.AddToScheme(scheme))
 	utilruntime.Must(networkqosv1alpha1.AddToScheme(scheme))
