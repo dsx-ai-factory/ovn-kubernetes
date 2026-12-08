@@ -10,7 +10,7 @@ replicas: 1
 
 ovnkubeControlPlane:
   logging:
-    level: "5"
+    level: "4"
   # -- resource requests and limits for the ovnkube-cluster-manager container
   resources:
     requests:

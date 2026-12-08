@@ -30,7 +30,7 @@ spiffeDerivedK8sToken:
 
 ovnkubeSingleNodeZone:
   logging:
-    level: "5"
+    level: "4"
 
 ovnkubeSingleNodeZoneNbdb:
   logging:
