@@ -169,6 +169,10 @@ spec:
               readOnly: true
 
           env:
+            {{- if .Values.global.disableHTTP2 }}
+            - name: DISABLE_HTTP2
+              value: "true"
+            {{- end }}
             {{- if .Values.global.enableCoredumps }}
             - name: GOTRACEBACK
               value: "crash"

@@ -47,6 +47,15 @@ false
 			<td>Configure to allow ICMP and ICMPv6 traffic to bypass NetworkPolicy deny rules</td>
 		</tr>
 		<tr>
+			<td>global.disableHTTP2</td>
+			<td>bool</td>
+			<td><pre lang="json">
+false
+</pre>
+</td>
+			<td>Disable HTTP/2 in the ovnkube-cluster-manager and ovnkube-controller Kubernetes clients.</td>
+		</tr>
+		<tr>
 			<td>global.secureNADNames</td>
 			<td>bool</td>
 			<td><pre lang="json">

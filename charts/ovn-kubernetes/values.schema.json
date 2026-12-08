@@ -319,6 +319,10 @@
           "type": "boolean",
           "description": "Configure to allow ICMP and ICMPv6 traffic to bypass NetworkPolicy deny rules"
         },
+        "disableHTTP2": {
+          "type": "boolean",
+          "description": "Disable HTTP/2 in the ovnkube-cluster-manager and ovnkube-controller Kubernetes clients."
+        },
         "secureNADNames": {
           "type": "boolean",
           "description": "Reject hand-written ovn-kubernetes NetworkAttachmentDefinitions whose network name is reserved for a ClusterUserDefinedNetwork or for a UserDefinedNetwork of another namespace. Requires the ovnkube identity webhook"

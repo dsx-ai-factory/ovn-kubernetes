@@ -630,6 +630,10 @@ spec:
         {{- end }}
         - name: COREDNS_CLUSTER_IP
           value: {{ include "ovn-kubernetes.corednsClusterIP" (dict "Values" $.Values) }}
+        {{- if .Values.global.disableHTTP2 }}
+        - name: DISABLE_HTTP2
+          value: "true"
+        {{- end }}
         # ovnkube-node-liveness-check.sh checks
         # - 10-ovn-kubernetes.conf is present
         # - ovn-cni-server.sock is serving cni requests

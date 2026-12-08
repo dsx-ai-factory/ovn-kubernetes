@@ -347,6 +347,10 @@ spec:
           value: "1.4.0"
         - name: OVNKUBE_NODE_MODE
           value: "dpu"
+        {{- if .Values.global.disableHTTP2 }}
+        - name: DISABLE_HTTP2
+          value: "true"
+        {{- end }}
         - name: OVN_KUBERNETES_CONNTRACK_ZONE
           value: {{ .Values.global.conntrackZone | quote }}
         - name: OVN_CT_ZONE_RANGE
