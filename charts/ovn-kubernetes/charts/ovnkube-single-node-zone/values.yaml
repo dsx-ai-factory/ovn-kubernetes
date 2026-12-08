@@ -7,7 +7,7 @@
 
 ovnkubeSingleNodeZone:
   logging:
-    level: "5"
+    level: "4"
   # -- resource requests and limits for the ovnkube-controller container
   resources:
     requests:

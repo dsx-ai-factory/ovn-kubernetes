@@ -1254,7 +1254,7 @@ null
 			<td>ovnkube-control-plane.ovnkubeControlPlane.logging.level</td>
 			<td>string</td>
 			<td><pre lang="json">
-"5"
+"4"
 </pre>
 </td>
 			<td></td>
@@ -1481,7 +1481,7 @@ null
 			<td>ovnkube-single-node-zone.ovnkubeSingleNodeZone.logging.level</td>
 			<td>string</td>
 			<td><pre lang="json">
-"5"
+"4"
 </pre>
 </td>
 			<td></td>
@@ -1755,7 +1755,7 @@ false
 			<td>ovnkube-single-node-zone-dpu.ovnkubeSingleNodeZone.logging.level</td>
 			<td>string</td>
 			<td><pre lang="json">
-"5"
+"4"
 </pre>
 </td>
 			<td></td>
