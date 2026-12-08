@@ -647,6 +647,10 @@ spec:
         {{- end }}
         - name: COREDNS_CLUSTER_IP
           value: {{ include "ovn-kubernetes.corednsClusterIP" (dict "Values" $.Values) }}
+        {{- if .Values.global.disableHTTP2 }}
+        - name: DISABLE_HTTP2
+          value: "true"
+        {{- end }}
         # Wait for CNI before kubelet runs liveness and readiness checks.
         startupProbe:
           exec:

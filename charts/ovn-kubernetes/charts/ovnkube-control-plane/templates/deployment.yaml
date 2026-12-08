@@ -229,6 +229,10 @@ spec:
           value: "true"
         - name: OVN_ALLOW_ICMP_NETPOL
           value: {{ hasKey .Values.global "allowICMPNetworkPolicy" | ternary .Values.global.allowICMPNetworkPolicy false | quote }}
+        {{- if .Values.global.disableHTTP2 }}
+        - name: DISABLE_HTTP2
+          value: "true"
+        {{- end }}
         # Metrics server comes up late in ovnkube-cluster-manager startup, so
         # /metrics responding is a reasonable readiness signal.
         readinessProbe:

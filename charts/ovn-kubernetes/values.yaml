@@ -153,6 +153,8 @@ global:
   dcWideOverlaySubnetWriterGroups: []
   # -- Configure to allow ICMP and ICMPv6 traffic to bypass NetworkPolicy deny rules
   allowICMPNetworkPolicy: false
+  # -- Disable HTTP/2 in the ovnkube-cluster-manager and ovnkube-controller Kubernetes clients.
+  disableHTTP2: false
   # -- Configure to use route advertisements feature with ovn-kubernetes
   enableRouteAdvertisements: false
   # -- Configure to use OpenShift DNSNameResolver CRD to resolve DNS records for EgressFirewall.

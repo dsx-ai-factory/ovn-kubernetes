@@ -101,6 +101,15 @@ false
 			<td>Kubernetes usernames allowed to create, update or delete the DC-wide exemptions ConfigMap; service accounts use system:serviceaccount:NAMESPACE:NAME.</td>
 		</tr>
 		<tr>
+			<td>global.disableHTTP2</td>
+			<td>bool</td>
+			<td><pre lang="json">
+false
+</pre>
+</td>
+			<td>Disable HTTP/2 in the ovnkube-cluster-manager and ovnkube-controller Kubernetes clients.</td>
+		</tr>
+		<tr>
 			<td>global.disableUDNARPNDPFlood</td>
 			<td>bool</td>
 			<td><pre lang="json">
