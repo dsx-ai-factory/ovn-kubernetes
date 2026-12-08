@@ -9,11 +9,14 @@ import (
 	"slices"
 	"strings"
 
+	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/node/dpulease"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/util"
 )
 
@@ -22,6 +25,22 @@ import (
 type DPUAdmission struct {
 	Group string
 	Nodes coreclient.NodeInterface
+}
+
+// AdmitLease authorizes health Lease writes using the API request name. The
+// heartbeat reader identifies the host by this key, independent of the Lease spec.
+func (d DPUAdmission) AdmitLease(ctx context.Context, req admission.Request) admission.Response {
+	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
+		return admission.Denied("DPU workloads may only create or update health Leases")
+	}
+	nodeName, ok := strings.CutPrefix(req.Name, dpulease.NamePrefix)
+	if !ok || nodeName == "" {
+		return admission.Denied(fmt.Sprintf("expected DPU health Lease name %s<host-node-name>", dpulease.NamePrefix))
+	}
+	if err := d.checkHost(ctx, req.UserInfo, nodeName); err != nil {
+		return admission.Denied(err.Error())
+	}
+	return admission.Allowed("")
 }
 
 func (d DPUAdmission) checkBinding(user authenticationv1.UserInfo, node *corev1.Node) error {

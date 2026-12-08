@@ -74,6 +74,7 @@ func TestDPUWebhookRouting(t *testing.T) {
 	}
 	createUpdate := []admissionv1.OperationType{admissionv1.Create, admissionv1.Update}
 	expected := map[string]dpuRule{
+		"lease":       {"coordination.k8s.io", "v1", []string{"leases"}, createUpdate},
 		"node":        {"", "v1", []string{"nodes", "nodes/status"}, createUpdate},
 		"pod":         {"", "v1", []string{"pods", "pods/status"}, createUpdate},
 		"uplinkstate": {"k8s.ovn.org", "v1alpha1", []string{"uplinkstates"}, []admissionv1.OperationType{admissionv1.Create, admissionv1.Update, admissionv1.Delete}},
@@ -91,14 +92,18 @@ func TestDPUWebhookRouting(t *testing.T) {
 			continue
 		}
 		delete(expected, resource)
-		if len(config.Webhooks) != 2 {
-			t.Fatalf("%s: expected native and DPU webhooks", resource)
+		wantHooks := 2
+		if resource == "lease" {
+			wantHooks = 1 // Only the DPU group needs admission for Leases.
+		}
+		if len(config.Webhooks) != wantHooks {
+			t.Fatalf("%s: expected %d webhooks", resource, wantHooks)
 		}
 		for i, hook := range config.Webhooks {
-			bound := i == 1
+			bound := resource == "lease" || i == 1
 			if bound && (hook.ClientConfig.URL == nil || *hook.ClientConfig.URL != "https://localhost:9443/dpu/"+resource ||
 				hook.FailurePolicy == nil || *hook.FailurePolicy != admissionv1.Fail || len(hook.MatchConditions) != 1) {
-				t.Fatalf("%s: expected a fail-closed DPU route selected by group alone", hook.Name)
+				t.Fatalf("%s: expected a fail-closed DPU route", hook.Name)
 			}
 			if bound {
 				if len(hook.Rules) != 1 {
@@ -124,10 +129,17 @@ func TestDPUWebhookRouting(t *testing.T) {
 				t.Fatalf("build CEL match program for %s: %v", hook.Name, err)
 			}
 			for _, candidate := range []string{group, "ovn:DPUs", group + " "} {
-				request := map[string]any{"userInfo": map[string]any{"groups": []string{"system:authenticated", candidate}}}
+				request := map[string]any{"namespace": "ovn-kubernetes", "userInfo": map[string]any{"groups": []string{"system:authenticated", candidate}}}
 				result, _, err := program.Eval(map[string]any{"request": request})
 				if err != nil || result != types.Bool((candidate == group) == bound) {
 					t.Fatalf("%s: group %q matched %v: %v", hook.Name, candidate, result, err)
+				}
+				if resource == "lease" {
+					request["namespace"] = "kube-node-lease"
+					result, _, err = program.Eval(map[string]any{"request": request})
+					if err != nil || result != types.False {
+						t.Fatalf("%s: matched outside the OVN namespace: %v, %v", hook.Name, result, err)
+					}
 				}
 			}
 		}

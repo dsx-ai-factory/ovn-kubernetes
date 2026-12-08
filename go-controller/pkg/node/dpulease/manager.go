@@ -23,8 +23,9 @@ import (
 
 const (
 	// HolderIdentity is used on the DPU node lease object
-	HolderIdentity  = "ovnkube-dpu-node"
-	leaseNamePrefix = "ovn-dpu-"
+	HolderIdentity = "ovnkube-dpu-node"
+	// NamePrefix precedes the host Node name in each DPU health Lease.
+	NamePrefix = "ovn-dpu-"
 )
 
 // Manager handles lifecycle and readiness tracking for the DPU node lease.
@@ -215,7 +216,7 @@ func (m *Manager) setStatus(reason string, ready bool) {
 }
 
 func (m *Manager) leaseName() string {
-	return leaseNamePrefix + m.nodeName
+	return NamePrefix + m.nodeName
 }
 
 func (m *Manager) newLease(now metav1.MicroTime) *coordinationv1.Lease {

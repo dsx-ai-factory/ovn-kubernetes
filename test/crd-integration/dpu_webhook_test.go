@@ -19,6 +19,7 @@ import (
 	"time"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -49,8 +50,10 @@ func installDPUAdmission() {
 	cmd := exec.Command("helm", "template", "test", chart,
 		"--set", "tags.ovnkube-identity=true,tags.ovnkube-node-dpu-host=true,global.enableOvnKubeIdentity=true,global.enableUplink=true",
 		"--set-string", "global.dpuWorkloadGroup="+dpuGroup,
+		"--set-string", "global.namespace=default",
 		"--set", "global.image.repository=example.test/ovn,global.image.tag=test,global.corednsClusterIP=10.96.0.10,k8sAPIServer=https://example.test:6443,podNetwork=10.128.0.0/14/23",
 		"--show-only", "templates/rbac-ovnkube-node-dpu.yaml",
+		"--show-only", "templates/rbac-ovnkube-node-dpu-host.yaml",
 		"--show-only", "charts/ovnkube-identity/templates/uplinkstate-admission-policy.yaml",
 		"--show-only", "charts/ovnkube-identity/templates/webhook.yaml")
 	cmd.Stderr = os.Stderr
@@ -82,7 +85,7 @@ func installDPUAdmission() {
 				cc.CABundle = testEnv.WebhookInstallOptions.LocalServingCAData
 			}
 		case *admissionv1.ValidatingAdmissionPolicy, *admissionv1.ValidatingAdmissionPolicyBinding,
-			*rbacv1.ClusterRole, *rbacv1.ClusterRoleBinding:
+			*rbacv1.ClusterRole, *rbacv1.ClusterRoleBinding, *rbacv1.Role, *rbacv1.RoleBinding:
 		default:
 			continue
 		}
@@ -93,7 +96,7 @@ func installDPUAdmission() {
 }
 
 var _ = Describe("DPU webhook admission", func() {
-	It("enforces serial ownership and fails closed on status patches and UplinkState writes", func() {
+	It("enforces serial ownership and fails closed on status patches, UplinkState and Lease writes", func() {
 		host := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
 			Name: "dpu-admission-host", Annotations: map[string]string{util.OVNNodeDPUSerial: "sn1"},
 		}}
@@ -142,6 +145,18 @@ var _ = Describe("DPU webhook admission", func() {
 			return c
 		}
 		owner, peer := dpu("sn1"), dpu("sn2")
+		newLease := func() *coordinationv1.Lease {
+			return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "ovn-dpu-" + host.Name, Namespace: "default"}}
+		}
+		By("requiring the bound DPU to create the host's heartbeat")
+		denied := MatchError(ContainSubstring(`is not bound to node "` + host.Name + `"`))
+		Eventually(func() error { return client.NewDryRunClient(peer).Create(ctx, newLease()) }, 15*time.Second).Should(denied)
+		Expect(peer.Create(ctx, newLease())).To(denied)
+		Expect(owner.Create(ctx, newLease())).To(Succeed())
+		DeferCleanup(func() error { return client.IgnoreNotFound(k8sClient.Delete(ctx, newLease())) })
+		otherLease := newLease()
+		otherLease.Name = "unrelated"
+		Expect(owner.Create(ctx, otherLease)).To(MatchError(ContainSubstring("expected DPU health Lease name")))
 		patch := func(body string) client.Patch { return client.RawPatch(types.MergePatchType, []byte(body)) }
 		annotationPatch := func(key, value string) client.Patch {
 			return patch(fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, key, value))
@@ -161,6 +176,15 @@ var _ = Describe("DPU webhook admission", func() {
 			{"update UplinkState", "uplinkstate", func(c client.Client) error {
 				return c.Patch(ctx, state.DeepCopy(), patch(`{"status":{"hostInterfaceName":"br-blue"}}`))
 			}},
+			{"renew Lease", "lease", func(c client.Client) error {
+				lease := newLease()
+				if err := c.Get(ctx, client.ObjectKeyFromObject(lease), lease); err != nil {
+					return err
+				}
+				now := metav1.NowMicro()
+				lease.Spec.RenewTime = &now
+				return c.Update(ctx, lease)
+			}},
 			{"delete UplinkState", "uplinkstate", func(c client.Client) error {
 				return c.Delete(ctx, state)
 			}},
@@ -170,7 +194,6 @@ var _ = Describe("DPU webhook admission", func() {
 			By(tc.name + " with a mismatched serial")
 			// Admission registration and RBAC propagate asynchronously. A dry run
 			// can probe even DELETE without losing the fixture during propagation.
-			denied := MatchError(ContainSubstring(`is not bound to node "` + host.Name + `"`))
 			Eventually(func() error { return tc.write(client.NewDryRunClient(peer)) }, 15*time.Second).Should(denied)
 			Expect(tc.write(peer)).To(denied)
 			By(tc.name + " with the bound serial")
@@ -199,5 +222,17 @@ var _ = Describe("DPU webhook admission", func() {
 		expectUnavailable("node", owner.Status().Patch(ctx, host.DeepCopy(), statusOnly))
 		expectUnavailable("pod", owner.Status().Patch(ctx, pod.DeepCopy(), statusOnly))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(state), newState())).To(Succeed())
+
+		Expect(k8sClient.Delete(ctx, newLease())).To(Succeed())
+		expectUnavailable("lease", owner.Create(ctx, newLease()))
+
+		By("allowing the host identity to initialize its Lease while the DPU webhook is down")
+		hostCfg := rest.CopyConfig(cfg)
+		hostCfg.Impersonate = rest.ImpersonationConfig{
+			UserName: "system:ovn-node-dpu-host:" + host.Name, Groups: []string{"system:ovn-node-dpu-hosts"},
+		}
+		hostClient, err := client.New(hostCfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(hostClient.Create(ctx, newLease())).To(Succeed())
 	})
 })

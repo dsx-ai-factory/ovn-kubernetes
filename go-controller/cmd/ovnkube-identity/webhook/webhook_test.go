@@ -21,6 +21,7 @@ import (
 
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -108,6 +109,7 @@ var _ = Describe("Run", func() {
 				object runtime.Object
 			}{
 				{"node", host}, {"pod", pod}, {"uplinkstate", state},
+				{"lease", &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "ovn-dpu-host"}}},
 			} {
 				for _, serial := range []string{"sn1", "sn2"} {
 					request := &admissionv1.AdmissionReview{}

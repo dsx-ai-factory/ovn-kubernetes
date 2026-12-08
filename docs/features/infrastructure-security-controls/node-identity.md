@@ -136,7 +136,7 @@ DPU-host agents, or service accounts to the DPU webhook.
 Helm installs the matching RBAC bindings, webhook rules, and UplinkState
 admission policy. If you deploy `ovnkube-identity` without Helm, include those
 resources in your manifests when enabling `--extra-allowed-dpu-group`.
-The chart routes group requests to `/dpu/node`, `/dpu/pod` and `/dpu/uplinkstate` with
+The chart routes group requests to `/dpu/node`, `/dpu/pod`, `/dpu/uplinkstate` and `/dpu/lease` with
 `failurePolicy: Fail`, including status-only writes to identity Pods.
 
 The host API server must derive the group and serial from credentials issued
@@ -175,13 +175,14 @@ Pod connection status and node-name label, and the Pod network entries it
 owns. The host retains ownership of the binding (the `k8s.ovn.org/dpu-serial`
 annotation it writes on its own Node to identify the attached DPU) and
 localnet DHCP entries.
-The check covers Node, Pod and UplinkState writes. DPU health leases and
-other controller permissions are governed by their existing RBAC rules.
 
-**TBA — DPU health Lease ownership.** The shared DPU role currently allows
-one DPU to renew another host's health Lease. Extend admission to require
-that a DPU creating or updating `ovn-dpu-<host-node-name>` has an
-authenticated serial matching the serial on that host Node.
+In the host cluster's OVN namespace, the DPU workload group can create or
+update only a health Lease named `ovn-dpu-<host-node-name>`. On each write,
+admission reads that host Node and requires its published serial to match
+the DPU's authenticated serial. The DPU-host agent uses its own credentials
+to initialize and monitor the Lease. If the webhook is unavailable, DPU
+renewals fail. Once the Lease expires, the host CNI reports the DPU as
+unavailable on `ADD` and `STATUS`.
 
 ## UplinkState Ownership
 
@@ -227,8 +228,9 @@ including status updates. The `/uplinkstate` webhook validates UplinkState
 creation.
 
 For members of `global.dpuWorkloadGroup`, the API server uses dedicated
-routes that also cover UplinkState updates and deletes. For the route list
-and serial checks, see [Authenticating the DPU workload](#authenticating-the-dpu-workload).
+routes that also cover UplinkState updates and deletes, plus health Lease
+creation and updates in the host cluster's OVN namespace. For the route
+list and serial checks, see [Authenticating the DPU workload](#authenticating-the-dpu-workload).
 
 For cluster-wide pod annotation protection, see [Security](security.md#protected-pod-annotations).
 

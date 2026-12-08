@@ -181,6 +181,7 @@ func Run(ctx context.Context, restCfg *rest.Config, config Config) error {
 		}{
 			{"node", admission.WithValidator(scheme.Scheme, &dpuNode)},
 			{"pod", admission.WithValidator(scheme.Scheme, &dpuPod)},
+			{"lease", &admission.Webhook{Handler: admission.HandlerFunc(dpu.AdmitLease)}},
 			{"uplinkstate", admission.WithValidator(uplinkscheme.Scheme, &ovnwebhook.UplinkStateAdmission{DPU: dpu})},
 		} {
 			handler, err := admission.StandaloneWebhook(route.hook.WithRecoverPanic(true), admission.StandaloneOptions{

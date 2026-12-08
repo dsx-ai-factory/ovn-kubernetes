@@ -138,6 +138,14 @@ webhooks:
       - name: outside-dpu-workload-group
         expression: {{ printf "!(%s)" $dpuRequest | quote }}
 {{- include "ovnkube-identity.boundDPUWebhook" (dict "path" "uplinkstate" "ca" $ca.Cert "match" $dpuRequest "apiGroup" "k8s.ovn.org" "version" "v1alpha1" "resources" (list "uplinkstates") "operations" (list "CREATE" "UPDATE" "DELETE")) | nindent 2 }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: ovn-kubernetes-admission-webhook-lease
+webhooks:
+{{- $leaseRequest := printf "(%s) && request.namespace == %s" $dpuRequest (.Values.global.namespace | mustToJson) }}
+{{- include "ovnkube-identity.boundDPUWebhook" (dict "path" "lease" "ca" $ca.Cert "match" $leaseRequest "apiGroup" "coordination.k8s.io" "version" "v1" "resources" (list "leases") "operations" (list "CREATE" "UPDATE")) | nindent 2 }}
 {{- end }}
 {{- if eq (hasKey .Values.global "secureNADNames" | ternary .Values.global.secureNADNames true) true }}
 ---
