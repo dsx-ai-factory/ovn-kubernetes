@@ -350,7 +350,7 @@ func (bsnc *BaseUserDefinedNetworkController) addLogicalPortToNetworkForNAD(ctx 
 
 	start := time.Now()
 	defer func() {
-		klog.Infof("[%s/%s] addLogicalPort for NAD key %s took %v, libovsdb time %v",
+		klog.V(6).Infof("[%s/%s] addLogicalPort for NAD key %s took %v, libovsdb time %v",
 			pod.Namespace, pod.Name, nadKey, time.Since(start), libovsdbExecuteTime)
 	}()
 
@@ -555,7 +555,7 @@ func (bsnc *BaseUserDefinedNetworkController) removePodForUserDefinedNetwork(ctx
 		podAnnotation := podNetworks[nadKey]
 
 		// pod has a network managed by this controller
-		klog.Infof("Deleting pod: %s for network %s, NAD key: %s", podDesc, bsnc.GetNetworkName(), nadKey)
+		klog.V(6).Infof("Deleting pod: %s for network %s, NAD key: %s", podDesc, bsnc.GetNetworkName(), nadKey)
 
 		// handle remote pod clean up but only do this one time
 		if !bsnc.hasPodLogicalPort(pod) && !alreadyProcessed {
