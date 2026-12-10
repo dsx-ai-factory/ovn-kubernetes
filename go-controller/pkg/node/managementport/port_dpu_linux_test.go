@@ -347,7 +347,7 @@ var _ = Describe("Mananagement port DPU tests", func() {
 			netlinkOpsMock.AssertExpectations(GinkgoT())
 		},
 			Entry("default integration bridge", "br-int"),
-			Entry("configured integration bridge", "br-instance"),
+			Entry("configured integration bridge", "br-blue"),
 		)
 
 		DescribeTable("Rejects alias recovery without a usable original name", func(alias string) {

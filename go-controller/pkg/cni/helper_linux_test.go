@@ -2076,7 +2076,7 @@ func TestConfigureOVS(t *testing.T) {
 			iface, lookupErr := ovsops.GetOVSInterface(ovsClient, tc.vfRep)
 			require.NoError(t, lookupErr)
 			require.Equal(t, tc.pfEncapIp, iface.ExternalIDs["encap-ip"])
-			require.Equal(t, tc.ifInfo.NetdevName, iface.ExternalIDs["vf-netdev-name"])
+			require.Equal(t, tc.ifInfo.NetdevName, iface.ExternalIDs["netdev-name"])
 			require.Equal(t, fakeIP, iface.ExternalIDs["ip_addresses"])
 			require.Equal(t, tc.ifInfo.PodUID, iface.ExternalIDs["iface-id-ver"])
 			if tc.errMatch != nil {
