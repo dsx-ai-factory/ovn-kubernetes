@@ -1038,6 +1038,10 @@
           "type": "string",
           "description": "Integration bridge override: 1-15 ASCII letters, digits, '_', '.', or '-'; not '.' or '..'."
         },
+        "ovnDatapathType": {
+          "type": "string",
+          "description": "OVS datapath type for this instance's integration bridge, e.g. system or netdev. An empty value skips the OVSDB write."
+        },
         "ctZoneRange": {
           "type": "string",
           "description": "Conntrack zone range as decimal min-max (1 <= min <= max <= 65535). Required when ovnInstanceID is set. Assign disjoint ranges to instances that share OVS."

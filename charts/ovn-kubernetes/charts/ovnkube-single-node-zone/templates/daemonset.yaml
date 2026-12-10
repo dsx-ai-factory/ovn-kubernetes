@@ -724,6 +724,10 @@ spec:
           value: {{ default "" .Values.ovnBridgeName | quote }}
         - name: OVN_CT_ZONE_RANGE
           value: {{ default "" .Values.ctZoneRange | quote }}
+        {{- with .Values.ovnDatapathType }}
+        - name: OVN_DATAPATH_TYPE
+          value: {{ . | quote }}
+        {{- end }}
         - name: OVN_KUBERNETES_CONNTRACK_ZONE
           value: {{ .Values.global.conntrackZone | quote }}
         - name: OVN_DAEMONSET_VERSION
