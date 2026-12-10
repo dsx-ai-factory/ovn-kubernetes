@@ -514,13 +514,27 @@ func (c *Controller) deleteRepPorts(ctx context.Context, ports []repPortDeletion
 			errs = append(errs, fmt.Errorf("failed to get representor port %s for deletion: %w", expected.name, err))
 			continue
 		}
-		bridge, err := libovsdbops.GetBridge(c.ovsClient, util.GetOVSIntegrationBridgeName())
+		bridge, err := libovsdbops.GetPortBridge(c.ovsClient, expected.name)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("failed to get br-int for deletion of representor %s: %w", expected.name, err))
+			errs = append(errs, fmt.Errorf("failed to find the bridge for representor %s: %w", expected.name, err))
+			continue
+		}
+		if bridge.Name != util.GetOVSIntegrationBridgeName() {
+			ovs, err := libovsdbops.GetOpenvSwitch(c.ovsClient)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("failed to read integration bridge assignments: %w", err))
+				continue
+			}
+			// A peer can take over the same sandbox and NAD. Drop our stale
+			// pod state without lowering or deleting the peer's representor.
+			if util.GetOVSIntegrationBridgeNames(ovs.ExternalIDs).Has(bridge.Name) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("representor %s is on unexpected bridge %s", expected.name, bridge.Name))
 			continue
 		}
 		if len(port.Interfaces) != 1 || port.Interfaces[0] != iface.UUID || !slices.Contains(bridge.Ports, port.UUID) {
-			errs = append(errs, fmt.Errorf("representor %s is not a single-interface port on br-int", expected.name))
+			errs = append(errs, fmt.Errorf("representor %s is not a single-interface port on %s", expected.name, bridge.Name))
 			continue
 		}
 		// Also guard against OVS changes by writers outside our lock.
@@ -531,9 +545,9 @@ func (c *Controller) deleteRepPorts(ctx context.Context, ports []repPortDeletion
 			continue
 		}
 		// Keep each port's operations separate until construction succeeds.
-		portOps, err := libovsdbops.DeletePortWithInterfacesOps(c.ovsClient, guard, port, util.GetOVSIntegrationBridgeName())
+		portOps, err := libovsdbops.DeletePortWithInterfacesOps(c.ovsClient, guard, port, bridge.Name)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("failed to build deletion of representor %s from br-int: %w", expected.name, err))
+			errs = append(errs, fmt.Errorf("failed to build deletion of representor %s from %s: %w", expected.name, bridge.Name, err))
 			continue
 		}
 		ops = append(ops, portOps...)
@@ -542,9 +556,9 @@ func (c *Controller) deleteRepPorts(ctx context.Context, ports []repPortDeletion
 	c.setRepPortInterfacesDown(ownedNames)
 	_, err = libovsdbops.TransactAndCheckWithContext(ctx, c.ovsClient, ops)
 	if err != nil {
-		errs = append(errs, fmt.Errorf("failed to delete representor ports %v from br-int: %w", ownedNames, err))
+		errs = append(errs, fmt.Errorf("failed to delete representor ports %v from %s: %w", ownedNames, util.GetOVSIntegrationBridgeName(), err))
 	} else if len(ownedNames) > 0 {
-		klog.Infof("Deleted representor ports %v from br-int", ownedNames)
+		klog.Infof("Deleted representor ports %v from %s", ownedNames, util.GetOVSIntegrationBridgeName())
 	}
 	return errors.Join(errs...)
 }

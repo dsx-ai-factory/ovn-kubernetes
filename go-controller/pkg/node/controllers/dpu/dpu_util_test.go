@@ -422,6 +422,30 @@ var _ = Describe("Node DPU tests", func() {
 			expectOVSPortAndInterfaceAbsent(ovsClient, vfRep)
 		})
 
+		DescribeTable("forgets a deleted pod whose representor belongs to a peer chassis", func(localBridge, peerBridge string) {
+			previous := config.Default.OvnBridgeName
+			DeferCleanup(func() { config.Default.OvnBridgeName = previous })
+			config.Default.OvnBridgeName = localBridge
+			cleanup := setupOVSHarnessWithInterfaces(ctrl, []ovsInterfaceData{
+				{name: vfRep, bridge: peerBridge, sandbox: state.sandboxId},
+			})
+			defer cleanup()
+			if peerBridge != "br-int" {
+				Expect(libovsdbops.UpdateOpenvSwitchSettings(ctrl.ovsClient, map[string]string{
+					"ovn-remote-peer": "unix:/run/ovn/peer.sock", "ovn-bridge-peer": peerBridge,
+				}, nil)).To(Succeed())
+			}
+			key := "foo-ns/a-pod"
+			ctrl.podStates.Store(key, &podDPUState{
+				uid: pod.UID, nadStates: map[string]*dpuConnectionState{types.DefaultNetworkName: state},
+			})
+
+			Expect(ctrl.handleDeleteDPUPod(context.Background(), key, nil, nil)).To(Succeed())
+			Expect(ctrl.podStates.GetKeys()).To(BeEmpty())
+			expectOVSPortAndInterfacePresent(ctrl.ovsClient, vfRep)
+			netlinkOpsMock.AssertNotCalled(GinkgoT(), "LinkByName", vfRep)
+		}, Entry("named peer", "br-int", "br-peer"), Entry("default peer", "br-blue", "br-int"))
+
 		It("rechecks ownership after waiting for another representor operation", func() {
 			ovsClient, cleanup, err := libovsdbtest.NewOVSTestHarness(libovsdbtest.TestSetup{OVSData: []libovsdbtest.TestData{
 				&vswitchd.OpenvSwitch{UUID: "root", Bridges: []string{"bridge"}},

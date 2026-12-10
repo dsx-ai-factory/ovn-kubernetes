@@ -248,7 +248,7 @@ func (c *Controller) handleOVSBridgeEvent(table string, old, newRow libovsdbmode
 		if old != nil && newRow != nil {
 			before := old.(*vswitchd.OpenvSwitch).ExternalIDs
 			after := newRow.(*vswitchd.OpenvSwitch).ExternalIDs
-			if integrationBridgeNames(before).Equal(integrationBridgeNames(after)) {
+			if util.GetOVSIntegrationBridgeNames(before).Equal(util.GetOVSIntegrationBridgeNames(after)) {
 				return
 			}
 		}
@@ -1267,26 +1267,7 @@ func (r defaultOVSBridgeResolver) IntegrationBridges() (sets.Set[string], error)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read OVS integration bridge assignments: %w", err)
 	}
-	return integrationBridgeNames(ovs.ExternalIDs), nil
-}
-
-func integrationBridgeNames(externalIDs map[string]string) sets.Set[string] {
-	unnamed := externalIDs["ovn-bridge"]
-	if unnamed == "" {
-		unnamed = "br-int"
-	}
-	bridges := sets.New(unnamed, util.GetOVSIntegrationBridgeName())
-	// ovnkube.sh publishes ovn-remote-<chassis> before ovn-bridge-<chassis>.
-	// Look up the exact companion key: ovn-bridge-mappings and other
-	// ovn-bridge-* settings do not identify integration bridges.
-	for key := range externalIDs {
-		if chassis, ok := strings.CutPrefix(key, "ovn-remote-"); ok && chassis != "" {
-			if name := externalIDs["ovn-bridge-"+chassis]; name != "" {
-				bridges.Insert(name)
-			}
-		}
-	}
-	return bridges
+	return util.GetOVSIntegrationBridgeNames(ovs.ExternalIDs), nil
 }
 
 func (r defaultOVSBridgeResolver) Resolve(hostInterfaceName string) (string, error) {

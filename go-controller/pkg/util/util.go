@@ -231,6 +231,26 @@ func GetOVSIntegrationBridgeName() string {
 	return "br-int"
 }
 
+// GetOVSIntegrationBridgeNames returns the local and peer integration bridges on this OVS instance.
+func GetOVSIntegrationBridgeNames(externalIDs map[string]string) sets.Set[string] {
+	unnamed := externalIDs["ovn-bridge"]
+	if unnamed == "" {
+		unnamed = "br-int"
+	}
+	bridges := sets.New(unnamed, GetOVSIntegrationBridgeName())
+	// ovnkube.sh publishes ovn-remote-<chassis> before ovn-bridge-<chassis>.
+	// Look up the exact companion key: ovn-bridge-mappings and other
+	// ovn-bridge-* settings do not identify integration bridges.
+	for key := range externalIDs {
+		if chassis, ok := strings.CutPrefix(key, "ovn-remote-"); ok && chassis != "" {
+			if name := externalIDs["ovn-bridge-"+chassis]; name != "" {
+				bridges.Insert(name)
+			}
+		}
+	}
+	return bridges
+}
+
 // OvnExternalIDKey returns an OVS external_ids key scoped to the configured
 // chassis, while preserving the legacy key for the default instance.
 func OvnExternalIDKey(key string) string {
