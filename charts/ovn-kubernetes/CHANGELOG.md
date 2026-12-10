@@ -10,6 +10,9 @@
 - stop granting ovnkube-node and the DPU-host node read access to the Secrets of the
   ovn-kubernetes namespace, a leftover of the removed NetworkProbe controller. Groups
   listed in `global.ovnNodeExtraGroups` lose that access too.
+- ovn: reduce routine UDN pod lifecycle logging to V(6).
+- helm: default controller logging to V4 and add an HTTP/2 opt-in switch for
+  control-plane and node Kubernetes clients; HTTP/2 remains enabled by default.
 
 # 2.4.0
 - released from the `release-2.4` branch, which was cut from `main` at 1.5.19 and
