@@ -675,6 +675,10 @@ var _ = Describe("Node", func() {
 			ovsClient, ovsCleanup := newTestOVSClient()
 			defer ovsCleanup.Cleanup()
 
+			previous, previousMode := config.Default, config.OvnKubeNode.Mode
+			DeferCleanup(func() {
+				config.Default, config.OvnKubeNode.Mode = previous, previousMode
+			})
 			config.Default.OvnChassisName = "blue"
 			config.Default.OvnBridgeName = "br-blue"
 			config.OvnKubeNode.Mode = types.NodeModeFull

@@ -592,6 +592,7 @@ func TestOpenFlowManagerDefaultNetOVSBridgeFinder(t *testing.T) {
 		name                  string
 		desc                  string
 		integrationBridge     string
+		chassisName           string
 		owner                 string
 		ifaceType             string
 		inputPortInfo         []string
@@ -635,6 +636,7 @@ func TestOpenFlowManagerDefaultNetOVSBridgeFinder(t *testing.T) {
 		{
 			name:                  "input ports with a custom integration bridge",
 			integrationBridge:     "br-int-dpu",
+			chassisName:           "dpu",
 			inputPortInfo:         []string{"port1", "port2", "patch-vlan2003_ovn_localnet_port-to-br-int-dpu", "patch-br-ex_tenant-blue_multi-homing-worker-0.maiqueb.org-to-br-int-dpu", "patch-br-ex_multi-homing-worker-0.maiqueb.org-to-br-int-dpu"},
 			expectedBridgeName:    "br-ex",
 			expectedPatchPortName: "patch-br-ex_multi-homing-worker-0.maiqueb.org-to-br-int-dpu",
@@ -673,14 +675,20 @@ func TestOpenFlowManagerDefaultNetOVSBridgeFinder(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			previousBridge := config.Default.OvnBridgeName
-			t.Cleanup(func() { config.Default.OvnBridgeName = previousBridge })
-			config.Default.OvnBridgeName = tc.integrationBridge
+			previousBridge, previousChassis := config.Default.OvnBridgeName, config.Default.OvnChassisName
+			t.Cleanup(func() {
+				config.Default.OvnBridgeName, config.Default.OvnChassisName = previousBridge, previousChassis
+			})
+			config.Default.OvnBridgeName, config.Default.OvnChassisName = tc.integrationBridge, tc.chassisName
 			active := &vswitchd.Bridge{UUID: "active", Name: "br-ex"}
 			old := &vswitchd.Bridge{UUID: "old", Name: "br-old"}
+			externalIDs := map[string]string{"ovn-bridge-mappings": "other:br-old," + types.PhysicalNetworkName + ":br-ex"}
+			if tc.chassisName != "" {
+				externalIDs["ovn-bridge-mappings-"+tc.chassisName] = externalIDs["ovn-bridge-mappings"]
+				externalIDs["ovn-bridge-mappings"] = types.PhysicalNetworkName + ":br-old"
+			}
 			data := []libovsdbtest.TestData{
-				&vswitchd.OpenvSwitch{UUID: "root", Bridges: []string{active.UUID, old.UUID},
-					ExternalIDs: map[string]string{"ovn-bridge-mappings": "other:br-old," + types.PhysicalNetworkName + ":br-ex"}},
+				&vswitchd.OpenvSwitch{UUID: "root", Bridges: []string{active.UUID, old.UUID}, ExternalIDs: externalIDs},
 				active, old,
 			}
 			for _, name := range tc.inputPortInfo {
