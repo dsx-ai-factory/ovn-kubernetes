@@ -1698,7 +1698,8 @@ func newGateway(
 ) (*gateway, error) {
 	klog.Info("Creating new gateway")
 	gw := &gateway{
-		nextHops: gwNextHops,
+		ovsClient: ovsClient,
+		nextHops:  gwNextHops,
 	}
 
 	if gatewayMode == config.GatewayModeLocal {
@@ -1833,12 +1834,14 @@ func newNodePortWatcher(
 	networkManager networkmanager.Interface,
 ) (*nodePortWatcher, error) {
 
-	// Get ofport of physical interface
-	ofportPhys, stderr, err := util.GetOVSOfPort("--if-exists", "get",
-		"interface", gwBridge.GetUplinkName(), "ofport")
-	if err != nil {
-		return nil, fmt.Errorf("failed to get ofport of %s, stderr: %q, error: %v",
-			gwBridge.GetUplinkName(), stderr, err)
+	// A local gateway with --allow-no-uplink has no physical interface to look up.
+	var ofportPhys string
+	if uplinkName := gwBridge.GetUplinkName(); uplinkName != "" {
+		var err error
+		ofportPhys, err = ovsops.GetOVSInterfaceOfPort(ofm.ovsClient, uplinkName, false)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get ofport of %s: %w", uplinkName, err)
+		}
 	}
 
 	// In the shared gateway mode, the NodePort service is handled by the OpenFlow flows configured
@@ -2271,12 +2274,7 @@ func addHostMACBindings(bridgeName string) error {
 		klog.Infof("Ensuring IP Neighbor entry for: %s", ip)
 		dummyNextHopMAC := util.IPAddrToHWAddr(net.ParseIP(ip))
 		if exists, err := util.LinkNeighExists(link, net.ParseIP(ip), dummyNextHopMAC); err == nil && !exists {
-			// LinkNeighExists checks if the mac also matches, but it is possible there is a stale entry
-			// still in the neighbor cache which would prevent add. Therefore execute a delete first.
-			if err = util.LinkNeighDel(link, net.ParseIP(ip)); err != nil {
-				klog.Warningf("Failed to remove IP neighbor entry for ip %s, on iface %s: %v",
-					ip, bridgeName, err)
-			}
+			// NeighSet uses NLM_F_REPLACE, overwriting any stale entry for this IP.
 			if err = util.LinkNeighSet(link, net.ParseIP(ip), dummyNextHopMAC); err != nil {
 				return fmt.Errorf("failed to configure neighbor: %s, on iface %s: %v",
 					ip, bridgeName, err)

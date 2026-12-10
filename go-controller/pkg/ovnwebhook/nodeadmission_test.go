@@ -16,6 +16,8 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	listers "k8s.io/client-go/listers/core/v1"
+	"k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	hotypes "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/hybrid-overlay/pkg/types"
@@ -49,7 +51,7 @@ func TestNewNodeAdmissionWebhook(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := NewNodeAdmissionWebhook(tt.enableHybridOverlay); !got.annotationKeys.HasAll(tt.expectedKeys...) {
+			if got := NewNodeAdmissionWebhook(listers.NewNodeLister(cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})), tt.enableHybridOverlay); !got.annotationKeys.HasAll(tt.expectedKeys...) {
 				t.Errorf("NewNodeAdmissionWebhook() = %v, want %v", got.annotationKeys, tt.expectedKeys)
 			}
 		})
@@ -62,7 +64,7 @@ var additionalNamePrefix = "system:foobar"
 var additionalUserName = fmt.Sprintf("%s:%s", additionalNamePrefix, nodeName)
 
 func TestNodeAdmission_ValidateUpdate(t *testing.T) {
-	adm := NewNodeAdmissionWebhook(false)
+	adm := NewNodeAdmissionWebhook(listers.NewNodeLister(cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})), false)
 	tests := []struct {
 		name        string
 		ctx         context.Context
@@ -428,8 +430,64 @@ func TestNodeAdmission_ValidateUpdate(t *testing.T) {
 		})
 	}
 }
+
+func TestNodeAdmission_ValidateRemoteZoneMigrated(t *testing.T) {
+	const annotation = "k8s.ovn.org/remote-zone-migrated"
+	adm := NewNodeAdmissionWebhook(listers.NewNodeLister(cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})), false)
+	ctx := admission.NewContextWithRequest(t.Context(), admission.Request{
+		AdmissionRequest: v1.AdmissionRequest{
+			Operation:   v1.Update,
+			SubResource: "status",
+			UserInfo:    authenticationv1.UserInfo{Username: userName},
+		},
+	})
+	invalidUpdate := fmt.Sprintf("user: %q is not allowed to set %s on node %q: %s can only be set to %s, it cannot be removed",
+		userName, annotation, nodeName, annotation, nodeName)
+
+	tests := []struct {
+		name           string
+		oldAnnotations map[string]string
+		newAnnotations map[string]string
+		wantErr        string
+	}{
+		{
+			name:           "set the marker on a new node",
+			newAnnotations: map[string]string{annotation: nodeName},
+		},
+		{
+			name:           "change the marker to the node name",
+			oldAnnotations: map[string]string{annotation: "old-node"},
+			newAnnotations: map[string]string{annotation: nodeName},
+		},
+		{
+			name:           "reject a different node name",
+			newAnnotations: map[string]string{annotation: "other-node"},
+			wantErr:        invalidUpdate,
+		},
+		{
+			name:           "reject removal",
+			oldAnnotations: map[string]string{annotation: nodeName},
+			wantErr:        invalidUpdate,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oldNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName, Annotations: tt.oldAnnotations}}
+			newNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName, Annotations: tt.newAnnotations}}
+			_, err := adm.ValidateUpdate(ctx, oldNode, newNode)
+			var gotErr string
+			if err != nil {
+				gotErr = err.Error()
+			}
+			if gotErr != tt.wantErr {
+				t.Errorf("ValidateUpdate() error = %q, want %q", gotErr, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestNodeAdmission_ValidateUpdateHybridOverlay(t *testing.T) {
-	adm := NewNodeAdmissionWebhook(true)
+	adm := NewNodeAdmissionWebhook(listers.NewNodeLister(cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})), true)
 	tests := []struct {
 		name        string
 		ctx         context.Context
@@ -489,7 +547,7 @@ func TestNodeAdmission_ValidateUpdateHybridOverlay(t *testing.T) {
 
 func TestNodeAdmission_ControllerAllocationsAreNotNodeWritable(t *testing.T) {
 	const clusterManagerUser = "system:serviceaccount:ovn-kubernetes:ovnkube-cluster-manager"
-	adm := NewNodeAdmissionWebhook(false, clusterManagerUser, userName)
+	adm := NewNodeAdmissionWebhook(listers.NewNodeLister(cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})), false, clusterManagerUser, userName)
 	users := []struct {
 		name         string
 		username     string
@@ -554,7 +612,7 @@ func TestNodeAdmission_ControllerAllocationsAreNotNodeWritable(t *testing.T) {
 }
 
 func TestNodeAdmission_UnchangedAllocations(t *testing.T) {
-	adm := NewNodeAdmissionWebhook(false)
+	adm := NewNodeAdmissionWebhook(listers.NewNodeLister(cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})), false)
 	for _, username := range []string{"system:node:" + nodeName, "alice", userName} {
 		t.Run(username, func(t *testing.T) {
 			oldNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
@@ -584,7 +642,7 @@ func TestNodeAdmission_UnchangedAllocations(t *testing.T) {
 
 func TestNodeAdmission_ValidateCreate(t *testing.T) {
 	const trustedUser = "system:serviceaccount:ovn-kubernetes:ovnkube-cluster-manager"
-	adm := NewNodeAdmissionWebhook(false, trustedUser, userName)
+	adm := NewNodeAdmissionWebhook(listers.NewNodeLister(cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})), false, trustedUser, userName)
 	for _, key := range []string{util.OvnNodeID, types.UDNLayer2NodeGRLRPTunnelIDAnnotation, util.OVNNodeHostCIDRs} {
 		for _, tc := range []struct {
 			username   string
@@ -645,7 +703,7 @@ func TestNodeAdmission_ValidateCreate(t *testing.T) {
 }
 
 func TestNodeAdmissionRejectsUnrelatedNodeCredentialWrites(t *testing.T) {
-	adm := NewNodeAdmissionWebhook(false)
+	adm := NewNodeAdmissionWebhook(listers.NewNodeLister(cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})), false)
 	changes := map[string]func(*corev1.Node){
 		"labels": func(node *corev1.Node) { node.Labels = map[string]string{"example.com/label": "value"} },
 		"status": func(node *corev1.Node) {
@@ -673,178 +731,46 @@ func TestNodeAdmissionRejectsUnrelatedNodeCredentialWrites(t *testing.T) {
 	}
 }
 
-func TestNodeAdmission_PrimaryMACLabel(t *testing.T) {
-	const macLabel = "02-11-22-33-44-55"
-	tests := []struct {
-		name    string
-		mutate  func(oldNode, newNode *corev1.Node)
-		allowed bool
+func TestNodeAdmissionChassisIDUniqueness(t *testing.T) {
+	const trustedUser = "system:serviceaccount:ovn-kubernetes:ovnkube-cluster-manager"
+	for _, tt := range []struct {
+		name         string
+		chassisID    string
+		otherNode    string
+		mainResource bool
+		wantError    bool
 	}{
-		{name: "add MAC label", allowed: true},
-		{
-			name: "add MAC label when labels were absent",
-			mutate: func(oldNode, newNode *corev1.Node) {
-				oldNode.Labels = nil
-				delete(newNode.Labels, "existing")
-			},
-			allowed: true,
-		},
-		{
-			name: "update MAC label",
-			mutate: func(oldNode, _ *corev1.Node) {
-				oldNode.Labels[util.OvnNodeMacAddr] = "02-aa-bb-cc-dd-ee"
-			},
-			allowed: true,
-		},
-		{
-			name: "keep MAC label unchanged",
-			mutate: func(oldNode, _ *corev1.Node) {
-				oldNode.Labels[util.OvnNodeMacAddr] = macLabel
-			},
-			allowed: true,
-		},
-		{
-			name: "allow permitted annotation alongside MAC label",
-			mutate: func(_, newNode *corev1.Node) {
-				newNode.Annotations = map[string]string{util.OVNNodeHostCIDRs: "10.0.0.1/24"}
-			},
-			allowed: true,
-		},
-		{
-			name: "preserve an unchanged legacy MAC label",
-			mutate: func(oldNode, newNode *corev1.Node) {
-				oldNode.Labels[util.OvnNodeMacAddr] = "legacy-value"
-				newNode.Labels[util.OvnNodeMacAddr] = "legacy-value"
-				newNode.Annotations = map[string]string{util.OVNNodeHostCIDRs: "10.0.0.1/24"}
-			},
-			allowed: true,
-		},
-		{
-			name: "ignore managed fields updates",
-			mutate: func(_, newNode *corev1.Node) {
-				newNode.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "test"}}
-			},
-			allowed: true,
-		},
-		{
-			name: "preserve the GCP network condition exception",
-			mutate: func(oldNode, newNode *corev1.Node) {
-				oldNode.Spec.ProviderID = "gce://project/zone/node"
-				newNode.Spec.ProviderID = oldNode.Spec.ProviderID
-				oldNode.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeNetworkUnavailable, Status: corev1.ConditionTrue}}
-				newNode.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeNetworkUnavailable, Status: corev1.ConditionFalse}}
-			},
-			allowed: true,
-		},
-		{
-			name: "reject another node",
-			mutate: func(oldNode, newNode *corev1.Node) {
-				oldNode.Name = "other-node"
-				newNode.Name = "other-node"
-			},
-		},
-		{
-			name: "reject MAC label removal",
-			mutate: func(oldNode, newNode *corev1.Node) {
-				oldNode.Labels[util.OvnNodeMacAddr] = macLabel
-				delete(newNode.Labels, util.OvnNodeMacAddr)
-			},
-		},
-		{
-			name: "reject invalid MAC label",
-			mutate: func(_, newNode *corev1.Node) {
-				newNode.Labels[util.OvnNodeMacAddr] = "not-a-mac"
-			},
-		},
-		{
-			name: "reject empty MAC label",
-			mutate: func(_, newNode *corev1.Node) {
-				newNode.Labels[util.OvnNodeMacAddr] = ""
-			},
-		},
-		{
-			name: "reject noncanonical MAC label",
-			mutate: func(_, newNode *corev1.Node) {
-				newNode.Labels[util.OvnNodeMacAddr] = "02:11:22:33:44:55"
-			},
-		},
-		{
-			name: "reject EUI-64 MAC label",
-			mutate: func(_, newNode *corev1.Node) {
-				newNode.Labels[util.OvnNodeMacAddr] = "02-11-22-33-44-55-66-77"
-			},
-		},
-		{
-			name: "reject unrelated label addition",
-			mutate: func(_, newNode *corev1.Node) {
-				newNode.Labels["unrelated"] = "value"
-			},
-		},
-		{
-			name: "reject unrelated label change",
-			mutate: func(_, newNode *corev1.Node) {
-				newNode.Labels["existing"] = "changed"
-			},
-		},
-		{
-			name: "reject unrelated label removal",
-			mutate: func(_, newNode *corev1.Node) {
-				delete(newNode.Labels, "existing")
-			},
-		},
-		{
-			name: "reject controller-owned annotation change",
-			mutate: func(_, newNode *corev1.Node) {
-				newNode.Annotations = map[string]string{util.OvnNodeID: "3"}
-			},
-		},
-		{
-			name: "reject status change",
-			mutate: func(_, newNode *corev1.Node) {
-				newNode.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
-			},
-		},
-		{
-			name: "reject finalizer change",
-			mutate: func(_, newNode *corev1.Node) {
-				newNode.Finalizers = []string{"example.com/finalizer"}
-			},
-		},
-		{
-			name: "reject spec change",
-			mutate: func(_, newNode *corev1.Node) {
-				newNode.Spec.Unschedulable = true
-			},
-		},
-	}
-	for _, tt := range tests {
-		for _, subresource := range []string{"", "status"} {
-			t.Run(tt.name+"/"+subresource, func(t *testing.T) {
-				oldNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
-					Name: nodeName, Labels: map[string]string{"existing": "keep"},
-				}}
-				newNode := oldNode.DeepCopy()
-				newNode.Labels[util.OvnNodeMacAddr] = macLabel
-				if tt.mutate != nil {
-					tt.mutate(oldNode, newNode)
-				}
-				oldBefore, newBefore := oldNode.DeepCopy(), newNode.DeepCopy()
-				ctx := admission.NewContextWithRequest(context.Background(), admission.Request{
-					AdmissionRequest: v1.AdmissionRequest{
-						Operation: v1.Update, SubResource: subresource,
-						UserInfo: authenticationv1.UserInfo{Username: userName},
-					},
-				})
-				// Trusting node credentials must not bypass their own-node restrictions.
-				webhook := NewNodeAdmissionWebhook(false, userName)
-				_, err := webhook.ValidateUpdate(ctx, oldNode, newNode)
-				if (err == nil) != tt.allowed {
-					t.Fatalf("allowed=%t, got error: %v", tt.allowed, err)
-				}
-				if !reflect.DeepEqual(oldNode, oldBefore) || !reflect.DeepEqual(newNode, newBefore) {
-					t.Fatal("admission mutated its input nodes")
-				}
-			})
-		}
+		{name: "unique", chassisID: "new-chassis", otherNode: "other"},
+		{name: "duplicate", chassisID: "claimed-chassis", otherNode: "other", wantError: true},
+		{name: "trusted user update on nodes", chassisID: "claimed-chassis", otherNode: "other", mainResource: true},
+		{name: "same node in cache", chassisID: "claimed-chassis", otherNode: nodeName},
+		{name: "empty", otherNode: "other", wantError: true},
+		{name: "whitespace", chassisID: " ", otherNode: "other", wantError: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+			err := indexer.Add(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tt.otherNode, Annotations: map[string]string{util.OvnNodeChassisID: "claimed-chassis"}}})
+			if err != nil {
+				t.Fatalf("add Node %q to the admission cache: %v", tt.otherNode, err)
+			}
+			adm := NewNodeAdmissionWebhook(listers.NewNodeLister(indexer), false, trustedUser)
+			oldNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
+			newNode := oldNode.DeepCopy()
+			newNode.Annotations = map[string]string{util.OvnNodeChassisID: tt.chassisID}
+			req := v1.AdmissionRequest{
+				Operation:   v1.Update,
+				SubResource: "status",
+				UserInfo:    authenticationv1.UserInfo{Username: userName},
+			}
+			if tt.mainResource {
+				req.SubResource = ""
+				req.UserInfo.Username = trustedUser
+			}
+			ctx := admission.NewContextWithRequest(t.Context(), admission.Request{AdmissionRequest: req})
+			_, err = adm.ValidateUpdate(ctx, oldNode, newNode)
+			if (err != nil) != tt.wantError {
+				t.Fatalf("ValidateUpdate error = %v, wantError %t", err, tt.wantError)
+			}
+		})
 	}
 }

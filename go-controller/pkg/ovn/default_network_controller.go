@@ -205,7 +205,7 @@ func newDefaultNetworkControllerCommon(
 	}
 
 	zoneICHandler := zoneic.NewZoneInterconnectHandler(defaultNetInfo, cnci.nbClient, cnci.sbClient, cnci.watchFactory)
-	zoneChassisHandler := zoneic.NewZoneChassisHandler(cnci.sbClient)
+	zoneChassisHandler := zoneic.NewZoneChassisHandler(cnci.sbClient, cnci.nodeName, cnci.watchFactory.GetNodesByChassisID, cnci.client.CoreV1().Nodes().Get)
 	apbExternalRouteController, err := apbroutecontroller.NewExternalMasterController(
 		cnci.kube.APBRouteClient,
 		defaultStopChan,
@@ -641,6 +641,12 @@ func (oc *DefaultNetworkController) init(_ context.Context) error {
 	if err := oc.SetupMaster(); err != nil {
 		klog.Errorf("Failed to setup master (%v)", err)
 		return err
+	}
+
+	if oc.Transport() != types.NetworkTransportNoOverlay {
+		if err := oc.zoneICHandler.EnsureTransitSwitch(); err != nil {
+			return fmt.Errorf("failed to create transit switch for the default network: %w", err)
+		}
 	}
 	// Sync external gateway routes. External gateway are set via Admin Policy Based External Route CRs.
 	// So execute an individual sync method at startup to cleanup any difference

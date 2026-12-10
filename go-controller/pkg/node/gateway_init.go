@@ -300,11 +300,12 @@ func (nc *DefaultNodeNetworkController) initGatewayPreStart(
 		var chassisID string
 		klog.Info("Gateway Mode is disabled")
 		gw = &gateway{
+			ovsClient:    nc.ovsClient,
 			initFunc:     func() error { return nil },
 			readyFunc:    func() (bool, error) { return true, nil },
 			watchFactory: nc.watchFactory.(*factory.WatchFactory),
 		}
-		chassisID, err = util.GetNodeChassisID()
+		chassisID, err = getNodeChassisID(nc.ovsClient)
 		if err != nil {
 			return nil, err
 		}
@@ -615,7 +616,7 @@ func clearGatewayBridgeMappings(ovsClient libovsdbclient.Client) error {
 	}
 	// A named ovn-controller may still be running. An empty value prevents
 	// it from falling back to the unnamed instance's bridge mappings.
-	return ovsops.UpdateOpenvSwitchExternalIDs(ovsClient, map[string]string{key: ""})
+	return ovsops.UpdateOpenvSwitchSettings(ovsClient, map[string]string{key: ""}, nil)
 }
 
 func (nc *DefaultNodeNetworkController) updateGatewayMAC(link netlink.Link) error {

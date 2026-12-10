@@ -169,6 +169,14 @@
           "type": "boolean",
           "description": "Whether or not enable ovnkube identity webhook"
         },
+        "secureNADNames": {
+          "type": "boolean",
+          "description": "Reject manually created OVN NADs using reserved network names when the identity webhook is enabled."
+        },
+        "disableKubevirtLiveMigration": {
+          "type": "boolean",
+          "description": "Disable OVN-Kubernetes handling of KubeVirt live migration on all networks."
+        },
         "hybridOverlaySubnetWriters": {
           "type": [
             "array",

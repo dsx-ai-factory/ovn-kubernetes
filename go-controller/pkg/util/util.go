@@ -222,29 +222,6 @@ func GetNodeAddresses(ipv4, ipv6 bool, nodes ...*corev1.Node) (ipsv4 []net.IP, i
 	return
 }
 
-func getFromOVSExternalIds(field string) (string, error) {
-	value, stderr, err := RunOVSVsctl("--if-exists", "get",
-		"Open_vSwitch", ".", "external_ids:"+field)
-	if err != nil {
-		klog.Errorf("No %s configured in the local host, "+
-			"stderr: %q, error: %v", field, stderr, err)
-		return "", err
-	}
-	if value == "" {
-		return "", fmt.Errorf("empty %s configured in the local host", field)
-	}
-
-	return value, nil
-}
-
-// GetNodeChassisID returns the machine's OVN chassis ID
-func GetNodeChassisID() (string, error) {
-	if config.Default.OvnChassisName != "" {
-		return config.Default.OvnChassisName, nil
-	}
-	return getFromOVSExternalIds("system-id")
-}
-
 // GetOVSIntegrationBridgeName returns the integration bridge configured for
 // this instance, or the legacy bridge name when no override is set.
 func GetOVSIntegrationBridgeName() string {

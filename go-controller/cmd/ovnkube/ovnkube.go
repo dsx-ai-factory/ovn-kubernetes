@@ -424,6 +424,8 @@ func startOvnKube(ctx *cli.Context, cancel context.CancelFunc) error {
 				}
 				ovnKubeStartWg.Add(1)
 				defer ovnKubeStartWg.Done()
+				// Set leader metric under the stop lock so a concurrent stop cannot miss it.
+				metrics.MetricClusterManagerLeader.Set(1)
 				ovnKubeStopLock.Unlock()
 				klog.Infof("Won leader election; in active mode")
 
@@ -441,6 +443,8 @@ func startOvnKube(ctx *cli.Context, cancel context.CancelFunc) error {
 				defer ovnKubeStopLock.Unlock()
 				klog.Infof("No longer leader; exiting")
 				ovnKubeStopped = true
+				// Clear leader metric under the stop lock so a concurrent start cannot miss it.
+				metrics.MetricClusterManagerLeader.Set(0)
 				cancel()
 			},
 			OnNewLeader: func(newLeaderName string) {
@@ -451,7 +455,6 @@ func startOvnKube(ctx *cli.Context, cancel context.CancelFunc) error {
 		},
 	}
 
-	leaderelection.SetProvider(ovnkubeMetricsProvider{runMode})
 	leaderElector, err := leaderelection.NewLeaderElector(lec)
 	if err != nil {
 		return err
@@ -518,6 +521,14 @@ func runOvnKube(ctx context.Context, runMode *ovnkubeRunMode, ovnClientset *util
 	ctx, cancel = context.WithCancel(ctx)
 	defer cancel()
 
+	// The libovsdb clients must outlive every component using them, so they are
+	// only closed once runOvnKube returns, after all components have stopped.
+	// Closing them on ctx cancellation would make any transaction issued while
+	// components are stopping wait for a reconnection that never happens until
+	// it times out (OVSDBTxnTimeout), potentially stalling shutdown for minutes.
+	ovsdbClientsStopCh := make(chan struct{})
+	defer close(ovsdbClientsStopCh)
+
 	// libovsdbOvn clients are used by both node and kubecontroller when DisableUDNARPNDPFlood is true,
 	// otherwise node does not need libovsdbOvn clients.
 	var libovsdbOvnSBClient client.Client
@@ -525,12 +536,12 @@ func runOvnKube(ctx context.Context, runMode *ovnkubeRunMode, ovnClientset *util
 	if runMode.ovnkubeController {
 		enableMetricsOption := client.WithMetricsRegistryNamespaceSubsystem(prometheus.DefaultRegisterer,
 			types.MetricOvnkubeNamespace, types.MetricOvnkubeSubsystemController+"_libovsdb")
-		libovsdbOvnNBClient, err = libovsdb.NewNBClient(ctx.Done(), enableMetricsOption)
+		libovsdbOvnNBClient, err = libovsdb.NewNBClient(ovsdbClientsStopCh, enableMetricsOption)
 		if err != nil {
 			return fmt.Errorf("failed to initialize libovsdb NB client: %w", err)
 		}
 
-		libovsdbOvnSBClient, err = libovsdb.NewSBClient(ctx.Done(), enableMetricsOption)
+		libovsdbOvnSBClient, err = libovsdb.NewSBClient(ovsdbClientsStopCh, enableMetricsOption)
 		if err != nil {
 			return fmt.Errorf("failed to initialize libovsdb SB client: %w", err)
 		}
@@ -675,7 +686,7 @@ func runOvnKube(ctx context.Context, runMode *ovnkubeRunMode, ovnClientset *util
 
 			// OVS is not running on dpu-host nodes
 			if config.IsModeDPU() || config.IsModeFull() {
-				ovsClient, err = libovsdb.NewOVSClient(ctx.Done())
+				ovsClient, err = libovsdb.NewOVSClient(ovsdbClientsStopCh)
 				if err != nil {
 					nodeErr = fmt.Errorf("failed to initialize libovsdb vswitchd client: %w", err)
 					return
@@ -718,7 +729,7 @@ func runOvnKube(ctx context.Context, runMode *ovnkubeRunMode, ovnClientset *util
 	if runMode.node && (config.IsModeDPU() || config.IsModeFull()) && config.Metrics.OVNMetricsBindAddress != "" {
 
 		if ovsClient == nil {
-			ovsClient, err = libovsdb.NewOVSClient(ctx.Done())
+			ovsClient, err = libovsdb.NewOVSClient(ovsdbClientsStopCh)
 			if err != nil {
 				ovsCLIErr = fmt.Errorf("failed to initialize libovsdb vswitchd client: %w", err)
 				cancel()
@@ -780,30 +791,4 @@ func newWatchFactory(runMode *ovnkubeRunMode, ovnClientset *util.OVNClientset) (
 		err = fmt.Errorf("unsupported ovnkube run mode: %+v", runMode)
 	}
 	return
-}
-
-type leaderMetrics struct {
-	runMode *ovnkubeRunMode
-}
-
-func (m leaderMetrics) On(string) {
-	if m.runMode.clusterManager {
-		metrics.MetricClusterManagerLeader.Set(1)
-	}
-}
-
-func (m leaderMetrics) Off(string) {
-	if m.runMode.clusterManager {
-		metrics.MetricClusterManagerLeader.Set(0)
-	}
-}
-
-func (m leaderMetrics) SlowpathExercised(string) {}
-
-type ovnkubeMetricsProvider struct {
-	runMode *ovnkubeRunMode
-}
-
-func (p ovnkubeMetricsProvider) NewLeaderMetric() leaderelection.LeaderMetric {
-	return &leaderMetrics{p.runMode}
 }

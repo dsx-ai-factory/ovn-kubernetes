@@ -660,7 +660,7 @@ func (udng *UserDefinedNetworkGateway) addNetworkWithResolvedUplink(
 			udng.GetNetworkName(), err)
 	}
 
-	udng.mgmtPortController, err = managementport.NewUDNManagementPortController(udng.nodeInformer, udng.nodeName, nodeSubnets, udng.NetInfo)
+	udng.mgmtPortController, err = managementport.NewUDNManagementPortController(udng.ovsClient, udng.nodeInformer, udng.nodeName, nodeSubnets, udng.NetInfo)
 	if err != nil {
 		return fmt.Errorf("could not create management port for network %s, UDN management port controller init failure: %v",
 			udng.GetNetworkName(), err)
@@ -1122,10 +1122,7 @@ func addUDNMasqIPNeighbors(bridgeName string, v4MasqIPs, v6MasqIPs *udn.Masquera
 		mac := util.IPAddrToHWAddr(ip)
 		klog.Infof("Ensuring UDN masquerade IP neighbor entry: %s -> %s on %s", ip, mac, bridgeName)
 		if exists, err := util.LinkNeighExists(link, ip, mac); err == nil && !exists {
-			if err = util.LinkNeighDel(link, ip); err != nil {
-				klog.Warningf("Failed to remove stale neighbor entry for %s on %s: %v",
-					ip, bridgeName, err)
-			}
+			// NeighSet uses NLM_F_REPLACE, overwriting any stale entry for this IP.
 			if err = util.LinkNeighSet(link, ip, mac); err != nil {
 				return fmt.Errorf("failed to add neighbor %s -> %s on %s: %v",
 					ip, mac, bridgeName, err)

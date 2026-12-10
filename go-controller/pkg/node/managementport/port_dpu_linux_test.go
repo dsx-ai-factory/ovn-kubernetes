@@ -34,34 +34,17 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-func genOVSAddMgmtPortCmd(nodeName, repName string) string {
-	return fmt.Sprintf("ovs-vsctl --timeout=15 -- --may-exist add-port br-int %s -- set interface %s external-ids:iface-id=%s"+
-		" external-ids:%s=%s",
-		repName, repName, types.K8sPrefix+nodeName, types.OvnManagementPortNameExternalID, types.K8sMgmtIntfName)
-}
-
-func mockOVSListInterfaceMgmtPortNotExistCmd(execMock *ovntest.FakeExec, mgmtPortName string) {
-	execMock.AddFakeCmdsNoOutputNoError([]string{
-		"ovs-vsctl --timeout=15 --no-headings --data bare --format csv --columns type,name find Interface name=" + mgmtPortName,
-	})
-}
-
-func genGetOvsEntry(table, record, column, key string) string {
-	if key != "" {
-		column = column + ":" + key
-	}
-	return fmt.Sprintf("ovs-vsctl --timeout=15 --if-exists get %s %s %s", table, record, column)
-}
-
 var _ = Describe("Mananagement port DPU tests", func() {
 	origNetlinkOps := util.GetNetLinkOps()
 	var netlinkOpsMock *utilMocks.NetLinkOps
 	var execMock *ovntest.FakeExec
 	var ovsClient libovsdbclient.Client
 	var ovsCleanup *libovsdbtest.Context
+	var stopVSwitchd func()
 
 	BeforeEach(func() {
 		Expect(config.PrepareTestConfig()).To(Succeed())
+		config.OvnKubeNode.IsPrimaryDPU = true
 		util.ResetRunner()
 
 		netlinkOpsMock = &utilMocks.NetLinkOps{}
@@ -74,14 +57,16 @@ var _ = Describe("Mananagement port DPU tests", func() {
 		ovsClient, ovsCleanup, err = libovsdbtest.NewOVSTestHarness(libovsdbtest.TestSetup{
 			OVSData: []libovsdbtest.TestData{
 				&vswitchd.OpenvSwitch{UUID: "root-ovs", Bridges: []string{"br-int-uuid", "br-blue-uuid"}},
-				&vswitchd.Bridge{UUID: "br-int-uuid", Name: "br-int"},
 				&vswitchd.Bridge{UUID: "br-blue-uuid", Name: "br-blue"},
+				&vswitchd.Bridge{UUID: "br-int-uuid", Name: "br-int"},
 			},
 		})
 		Expect(err).NotTo(HaveOccurred())
+		stopVSwitchd = libovsdbtest.EmulateVSwitchdConfig(ovsClient)
 	})
 
 	AfterEach(func() {
+		stopVSwitchd()
 		util.SetNetLinkOpMockInst(origNetlinkOps)
 		ovsCleanup.Cleanup()
 	})
@@ -93,7 +78,7 @@ var _ = Describe("Mananagement port DPU tests", func() {
 			if savedName != "" {
 				iface.ExternalIDs = map[string]string{ovnOrigMgmtPortRepNameExternalID: savedName}
 			}
-			Expect(ovsops.CreateOrUpdatePodPort(
+			Expect(ovsops.CreateOrUpdateOVSPort(
 				ovsClient, bridgeName, types.K8sMgmtIntfName,
 				&vswitchd.Port{Name: types.K8sMgmtIntfName}, iface,
 			)).To(Succeed())
@@ -112,7 +97,39 @@ var _ = Describe("Mananagement port DPU tests", func() {
 			Expect(err).To(HaveOccurred())
 		})
 
-		It("Configures the VF representor under its native name and connects it to OVS", func() {
+		It("Fails if representor and ovn-k8s-mp0 netdev is not found", func() {
+			mgmtPortDpu := managementPortRepresentor{
+				repDevName: "non-existent-netdev",
+			}
+			netlinkOpsMock.On("LinkByName", "non-existent-netdev").Return(
+				nil, fmt.Errorf("failed to get interface"))
+			netlinkOpsMock.On("LinkByName", types.K8sMgmtIntfName).Return(
+				nil, fmt.Errorf("failed to get interface"))
+			netlinkOpsMock.On("IsLinkNotFoundError", mock.Anything).Return(true)
+
+			err := mgmtPortDpu.create()
+			Expect(err).To(HaveOccurred())
+			Expect(execMock.CalledMatchesExpected()).To(BeTrue(), execMock.ErrorDesc)
+		})
+
+		It("Fails if set Name to ovn-k8s-mp0 fails", func() {
+			mgmtPortDpu := newManagementPortRepresentor(types.K8sMgmtIntfName+"_0", "enp3s0f0v0", nil, ovsClient)
+			linkMock := &mocks.Link{}
+			linkMock.On("Attrs").Return(&netlink.LinkAttrs{Name: "enp3s0f0v0", MTU: 1400})
+
+			netlinkOpsMock.On("LinkByName", "enp3s0f0v0").Return(
+				linkMock, nil)
+			netlinkOpsMock.On("LinkByName", types.K8sMgmtIntfName+"_0").Return(
+				nil, fmt.Errorf("link not found"))
+			netlinkOpsMock.On("IsLinkNotFoundError", mock.Anything).Return(true)
+			netlinkOpsMock.On("LinkSetDown", linkMock).Return(nil)
+			netlinkOpsMock.On("LinkSetName", linkMock, types.K8sMgmtIntfName+"_0").Return(fmt.Errorf("failed to set name"))
+			err := mgmtPortDpu.create()
+			Expect(execMock.CalledMatchesExpected()).To(BeTrue(), execMock.ErrorDesc)
+			Expect(err).To(HaveOccurred())
+		})
+
+		It("Configures VF representor and connects it to OVS bridge", func() {
 			_, ipnet, err := net.ParseCIDR("192.168.0.1/24")
 			Expect(err).ToNot(HaveOccurred())
 			config.Default.MTU = 1400
@@ -129,16 +146,22 @@ var _ = Describe("Mananagement port DPU tests", func() {
 			netlinkOpsMock.On("LinkSetDown", linkMock).Return(nil)
 			netlinkOpsMock.On("LinkSetMTU", linkMock, config.Default.MTU).Return(nil)
 			netlinkOpsMock.On("LinkSetUp", linkMock).Return(nil)
-			execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd: genGetOvsEntry("bridge", "br-int", "datapath_type", ""),
-			})
-			execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd: genOVSAddMgmtPortCmd(cfg.nodeName, mgmtPortDpu.repDevName),
-			})
+
 			err = mgmtPortDpu.create()
 			Expect(err).ToNot(HaveOccurred())
 			Expect(execMock.CalledMatchesExpected()).To(BeTrue(), execMock.ErrorDesc)
 			Expect(mgmtPortDpu.link).To(Equal(linkMock))
+			iface, err := ovsops.GetOVSInterface(ovsClient, "enp3s0f0v0")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(iface.ExternalIDs).To(HaveKeyWithValue("iface-id", types.K8sPrefix+cfg.nodeName))
+			Expect(iface.ExternalIDs).To(HaveKeyWithValue(types.OvnManagementPortNameExternalID, types.K8sMgmtIntfName))
+			Expect(iface.ExternalIDs).NotTo(HaveKey(types.OvnOriginalManagementPortRepNameExternalID))
+			port, err := ovsops.GetOVSPort(ovsClient, iface.Name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(port.Interfaces).To(Equal([]string{iface.UUID}))
+			bridge, err := ovsops.GetBridge(ovsClient, "br-int")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(bridge.Ports).To(ContainElement(port.UUID))
 		})
 
 		It("Brings an already configured native representor up and adds it to OVS", func() {
@@ -156,17 +179,22 @@ var _ = Describe("Mananagement port DPU tests", func() {
 			netlinkOpsMock.On("LinkByName", "enp3s0f0v0").Return(
 				linkMock, nil)
 			netlinkOpsMock.On("LinkSetUp", linkMock).Return(nil)
-			execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd: genGetOvsEntry("bridge", "br-int", "datapath_type", ""),
-			})
-			execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd: genOVSAddMgmtPortCmd(cfg.nodeName, mgmtPortDpu.repDevName),
-			})
 
 			err = mgmtPortDpu.create()
 			Expect(err).ToNot(HaveOccurred())
 			Expect(execMock.CalledMatchesExpected()).To(BeTrue(), execMock.ErrorDesc)
 			Expect(mgmtPortDpu.link).To(Equal(linkMock))
+			iface, err := ovsops.GetOVSInterface(ovsClient, "enp3s0f0v0")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(iface.ExternalIDs).To(HaveKeyWithValue("iface-id", types.K8sPrefix+cfg.nodeName))
+			Expect(iface.ExternalIDs).To(HaveKeyWithValue(types.OvnManagementPortNameExternalID, types.K8sMgmtIntfName))
+			Expect(iface.ExternalIDs).NotTo(HaveKey(types.OvnOriginalManagementPortRepNameExternalID))
+			port, err := ovsops.GetOVSPort(ovsClient, iface.Name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(port.Interfaces).To(Equal([]string{iface.UUID}))
+			bridge, err := ovsops.GetBridge(ovsClient, "br-int")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(bridge.Ports).To(ContainElement(port.UUID))
 		})
 
 		DescribeTable("Migrates a legacy ovn-k8s-mp0 representor back to its native name", func(discoveredRepName string) {
@@ -190,16 +218,6 @@ var _ = Describe("Mananagement port DPU tests", func() {
 			netlinkOpsMock.On("LinkSetName", linkMock, repName).Return(nil)
 			netlinkOpsMock.On("LinkByName", repName).Return(linkMock, nil).Twice()
 			netlinkOpsMock.On("LinkSetUp", linkMock).Return(nil)
-
-			execMock.AddFakeCmdsNoOutputNoError([]string{
-				"ovs-vsctl --timeout=15 --if-exists del-port br-int " + types.K8sMgmtIntfName,
-			})
-			execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd: genGetOvsEntry("bridge", "br-int", "datapath_type", ""),
-			})
-			execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd: genOVSAddMgmtPortCmd(cfg.nodeName, repName),
-			})
 
 			Expect(mgmtPortDpu.create()).To(Succeed())
 			Expect(execMock.CalledMatchesExpected()).To(BeTrue(), execMock.ErrorDesc)
@@ -286,11 +304,6 @@ var _ = Describe("Mananagement port DPU tests", func() {
 			netlinkOpsMock.On("IsLinkNotFoundError", linkNotFound).Return(true).Once()
 			netlinkOpsMock.On("LinkByName", savedName).Return(restored, nil).Twice()
 			netlinkOpsMock.On("LinkSetUp", restored).Return(nil).Once()
-			execMock.AddFakeCmdsNoOutputNoError([]string{
-				"ovs-vsctl --timeout=15 --if-exists del-port br-int " + types.K8sMgmtIntfName,
-				genGetOvsEntry("bridge", "br-int", "datapath_type", ""),
-				genOVSAddMgmtPortCmd(mp.cfg.nodeName, savedName),
-			})
 
 			Expect(mp.create()).To(Succeed())
 			Expect(mp.link).To(Equal(restored))
@@ -322,13 +335,6 @@ var _ = Describe("Mananagement port DPU tests", func() {
 			}).Return(nil).Twice()
 
 			for range 2 {
-				execMock.AddFakeCmdsNoOutputNoError([]string{
-					genGetOvsEntry("bridge", bridgeName, "datapath_type", ""),
-					fmt.Sprintf("ovs-vsctl --timeout=15 -- --may-exist add-port %s %s -- set interface %s "+
-						"external-ids:iface-id=%s external-ids:%s=%s",
-						bridgeName, repName, repName, types.K8sPrefix+cfg.nodeName,
-						types.OvnManagementPortNameExternalID, types.K8sMgmtIntfName),
-				})
 				Expect(mgmtPortDpu.create()).To(Succeed())
 				Expect(link.Name).To(Equal(repName))
 				Expect(link.Alias).To(Equal(repName))
@@ -420,10 +426,6 @@ var _ = Describe("Mananagement port DPU tests", func() {
 			link := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: repName, MTU: config.Default.MTU}}
 			netlinkOpsMock.On("LinkByName", repName).Return(link, nil).Once()
 			netlinkOpsMock.On("LinkSetUp", link).Return(nil).Once()
-			execMock.AddFakeCmdsNoOutputNoError([]string{
-				genGetOvsEntry("bridge", "br-int", "datapath_type", ""),
-				genOVSAddMgmtPortCmd(cfg.nodeName, repName),
-			})
 
 			Expect(mp.create()).To(Succeed())
 			Expect(mp.link).To(Equal(link))
@@ -555,7 +557,6 @@ var _ = Describe("Mananagement port DPU tests", func() {
 			netlinkOpsMock.On("LinkSetMTU", linkMock, config.Default.MTU).Return(nil)
 			netlinkOpsMock.On("LinkSetUp", linkMock).Return(nil, nil)
 			netlinkOpsMock.On("IsLinkNotFoundError", mock.Anything).Return(true)
-			mockOVSListInterfaceMgmtPortNotExistCmd(execMock, types.K8sMgmtIntfName)
 
 			// mock createPlatformManagementPort, we fail it as it covers what we want to test without the
 			// need to mock the entire flow down to routes and nftables rules.
@@ -709,7 +710,6 @@ var _ = Describe("Mananagement port DPU tests", func() {
 			// then unconfigureMgmtNetdevicePort calls LinkByName("ovn-k8s-mp0") and IsLinkNotFoundError
 			netlinkOpsMock.On("LinkByName", types.K8sMgmtIntfName).Return(nil, fmt.Errorf("not found"))
 			netlinkOpsMock.On("IsLinkNotFoundError", mock.Anything).Return(true)
-			mockOVSListInterfaceMgmtPortNotExistCmd(execMock, types.K8sMgmtIntfName)
 			// bringupManagementPortLink fails with transient error
 			netlinkOpsMock.On("LinkSetDown", linkMock2).Return(fmt.Errorf("transient error"))
 

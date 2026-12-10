@@ -364,7 +364,7 @@ func TestGatewayBridgeClaimRejectsChangedState(t *testing.T) {
 			case "mapping":
 				// Another instance now maps br-ex; the original mapping snapshot
 				// must no longer authorize blue's adoption of the bridge.
-				err = UpdateOpenvSwitchExternalIDs(c, map[string]string{"ovn-bridge-mappings-red": "physnet:br-ex"})
+				err = UpdateOpenvSwitchSettings(c, map[string]string{"ovn-bridge-mappings-red": "physnet:br-ex"}, nil)
 			case "ports":
 				// Attaching a port changes the set of UUIDs on the bridge, which
 				// the port-membership wait must detect before recording ownership.

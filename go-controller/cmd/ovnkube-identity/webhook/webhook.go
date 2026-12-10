@@ -15,6 +15,10 @@ import (
 	"syscall"
 	"time"
 
+	nadclientset "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/client/clientset/versioned"
+	nadscheme "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/client/clientset/versioned/scheme"
+	nadinformers "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/client/informers/externalversions"
+	nadlisters "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/client/listers/k8s.cni.cncf.io/v1"
 	"golang.org/x/sys/unix"
 
 	"k8s.io/client-go/informers"
@@ -38,6 +42,7 @@ var logger = klog.NewKlogr()
 // Config contains configuration for the webhook server
 type Config struct {
 	EnableHybridOverlay     bool
+	EnableMultiNetwork      bool
 	ExtraAllowedUsers       []string
 	CSRAcceptanceConditions []csrapprover.CSRAcceptanceCondition
 	PodAdmissionConditions  []ovnwebhook.PodAdmissionConditionOption
@@ -74,9 +79,19 @@ func Run(ctx context.Context, restCfg *rest.Config, config Config) error {
 
 	webhookMux := http.NewServeMux()
 
+	informerFactory := informers.NewSharedInformerFactory(kubeClient, 10*time.Minute)
+	nodeInformer := informerFactory.Core().V1().Nodes().Informer()
+	informerFactory.Start(stopCh)
+	klog.Infof("Waiting for caches to sync")
+	if !cache.WaitForCacheSync(ctx.Done(), nodeInformer.HasSynced) {
+		return fmt.Errorf("failed to sync admission informer caches")
+	}
+
+	nodeLister := listers.NewNodeLister(nodeInformer.GetIndexer())
+
 	nodeWebhook := admission.WithValidator(
 		scheme.Scheme,
-		ovnwebhook.NewNodeAdmissionWebhook(config.EnableHybridOverlay, config.ExtraAllowedUsers...),
+		ovnwebhook.NewNodeAdmissionWebhook(nodeLister, config.EnableHybridOverlay, config.ExtraAllowedUsers...),
 	).WithRecoverPanic(true)
 
 	nodeHandler, err := admission.StandaloneWebhook(
@@ -91,18 +106,36 @@ func Run(ctx context.Context, restCfg *rest.Config, config Config) error {
 	}
 	webhookMux.Handle("/node", nodeHandler)
 
-	informerFactory := informers.NewSharedInformerFactory(kubeClient, 10*time.Minute)
-	nodeInformer := informerFactory.Core().V1().Nodes().Informer()
-	informerFactory.Start(stopCh)
-	klog.Infof("Waiting for caches to sync")
-	if !cache.WaitForCacheSync(ctx.Done(), nodeInformer.HasSynced) {
-		return fmt.Errorf("failed to sync admission informer caches")
+	// The NAD CRD is only installed with multi-network. Without it there are
+	// no user defined networks, and the pod webhook does not validate them.
+	var nadLister nadlisters.NetworkAttachmentDefinitionLister
+	var nadSynced cache.InformerSynced
+	if config.EnableMultiNetwork {
+		nadClient, err := nadclientset.NewForConfig(restCfg)
+		if err != nil {
+			return fmt.Errorf("error creating NetworkAttachmentDefinition clientset: %v", err)
+		}
+		nadInformerFactory := nadinformers.NewSharedInformerFactory(nadClient, 10*time.Minute)
+		nadInformer := nadInformerFactory.K8sCniCncfIo().V1().NetworkAttachmentDefinitions()
+		nadLister = nadInformer.Lister()
+		nadSynced = nadInformer.Informer().HasSynced
+		nadInformerFactory.Start(stopCh)
+		// Do not wait for this cache before serving. If the NAD CRD is
+		// installed later, the server would not start, and the API server
+		// would reject every node and pod update in the meantime. Until the
+		// cache is synced the pod webhook only rejects ovnkube-node changes
+		// to user defined network entries of the pod network annotation.
+		go func() {
+			klog.Infof("Waiting for the NetworkAttachmentDefinition cache to sync")
+			if cache.WaitForCacheSync(ctx.Done(), nadSynced) {
+				klog.Infof("NetworkAttachmentDefinition cache synced")
+			}
+		}()
 	}
 
-	nodeLister := listers.NewNodeLister(nodeInformer.GetIndexer())
 	podWebhook := admission.WithValidator(
 		scheme.Scheme,
-		ovnwebhook.NewPodAdmissionWebhook(nodeLister, config.PodAdmissionConditions, config.ExtraAllowedUsers...),
+		ovnwebhook.NewPodAdmissionWebhook(nodeLister, nadLister, nadSynced, config.PodAdmissionConditions, config.ExtraAllowedUsers...),
 	).WithRecoverPanic(true)
 	podHandler, err := admission.StandaloneWebhook(
 		podWebhook,
@@ -128,6 +161,19 @@ func Run(ctx context.Context, restCfg *rest.Config, config Config) error {
 		return fmt.Errorf("failed to setup the UplinkState admission webhook: %w", err)
 	}
 	webhookMux.Handle("/uplinkstate", uplinkStateHandler)
+
+	nadWebhook := admission.WithValidator(
+		nadscheme.Scheme,
+		ovnwebhook.NewNADAdmissionWebhook(),
+	).WithRecoverPanic(true)
+	nadHandler, err := admission.StandaloneWebhook(nadWebhook, admission.StandaloneOptions{
+		Logger:      logger.WithName("nad.network-identity"),
+		MetricsPath: "nad.network-identity",
+	})
+	if err != nil {
+		return fmt.Errorf("failed to setup the NetworkAttachmentDefinition admission webhook: %w", err)
+	}
+	webhookMux.Handle("/nad", nadHandler)
 
 	certPath := filepath.Join(config.CertDir, "tls.crt")
 	keyPath := filepath.Join(config.CertDir, "tls.key")

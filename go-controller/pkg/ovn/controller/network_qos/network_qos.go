@@ -14,7 +14,6 @@ import (
 	nadv1 "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/apis/k8s.cni.cncf.io/v1"
 
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -224,8 +223,8 @@ func (c *Controller) ensureNetworkQos(nqos *networkqosapi.NetworkQoS) error {
 }
 
 // canonicalizeIPBlock rebuilds cidr and except from parsed addresses because both are spliced into the OVN QoS match.
-func canonicalizeIPBlock(ipBlock *networkingv1.IPBlock) (*networkingv1.IPBlock, error) {
-	canonical := &networkingv1.IPBlock{}
+func canonicalizeIPBlock(ipBlock *networkqosapi.IPBlock) (*networkqosapi.IPBlock, error) {
+	canonical := &networkqosapi.IPBlock{}
 	// an empty cidr matches any destination and except is ignored
 	if ipBlock.CIDR == "" {
 		return canonical, nil
@@ -244,12 +243,13 @@ func canonicalizeIPBlock(ipBlock *networkingv1.IPBlock) (*networkingv1.IPBlock, 
 	return canonical, nil
 }
 
-func canonicalIPOrCIDR(s string) (string, error) {
+func canonicalIPOrCIDR(cidr networkqosapi.CIDR) (networkqosapi.CIDR, error) {
+	s := string(cidr)
 	if _, ipNet, err := net.ParseCIDR(s); err == nil {
-		return ipNet.String(), nil
+		return networkqosapi.CIDR(ipNet.String()), nil
 	}
 	if ip := net.ParseIP(s); ip != nil {
-		return ip.String(), nil
+		return networkqosapi.CIDR(ip.String()), nil
 	}
 	return "", fmt.Errorf("%q is not an IP address or CIDR", s)
 }

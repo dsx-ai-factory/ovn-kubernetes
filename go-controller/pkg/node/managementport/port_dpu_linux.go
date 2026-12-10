@@ -82,11 +82,11 @@ func (mp *managementPortRepresentor) create() error {
 	}
 	// connect representor port to br-int, set OvnManagementPortNameExternalID external-id to indicate its
 	// associated network name and management port device name
-	externalIDs := []string{fmt.Sprintf("%s=%s", types.OvnManagementPortNameExternalID, types.K8sMgmtIntfName)}
+	externalIDs := map[string]string{types.OvnManagementPortNameExternalID: types.K8sMgmtIntfName}
 	if mp.repDevName != mp.ifName {
-		externalIDs = append(externalIDs, fmt.Sprintf("%s=%s", ovnOrigMgmtPortRepNameExternalID, mp.repDevName))
+		externalIDs[types.OvnOriginalManagementPortRepNameExternalID] = mp.repDevName
 	}
-	err = createManagementPortOVSRepresentor(types.DefaultNetworkName, mp.ifName, types.K8sPrefix+mp.cfg.nodeName, config.Default.MTU, externalIDs)
+	err = createManagementPortOVSRepresentor(mp.ovsClient, types.DefaultNetworkName, mp.ifName, types.K8sPrefix+mp.cfg.nodeName, config.Default.MTU, externalIDs)
 	if err != nil {
 		return err
 	}
@@ -191,7 +191,7 @@ func (mp *managementPortRepresentor) migrateLegacyRepresentorName() error {
 
 	// After migration succeeds, create() will try to bring up the representor
 	// and add it to the integration bridge under its native name.
-	return deleteManagementPortOVSInterface(types.DefaultNetworkName, types.K8sMgmtIntfName)
+	return deleteManagementPortOVSInterface(mp.ovsClient, types.DefaultNetworkName, types.K8sMgmtIntfName)
 }
 
 // migrateLegacyRepresentorNameFromAlias recovers the native Linux name when
@@ -353,9 +353,9 @@ func (mp *managementPortNetdev) create() error {
 	}
 
 	if link.Attrs().Name != mp.ifName && (config.IsModeDPU() || config.IsModeFull()) {
-		if err := ovsops.UpdateOpenvSwitchExternalIDs(mp.ovsClient, map[string]string{
+		if err := ovsops.UpdateOpenvSwitchSettings(mp.ovsClient, map[string]string{
 			"ovn-orig-mgmt-port-netdev-name": link.Attrs().Name,
-		}); err != nil {
+		}, nil); err != nil {
 			return fmt.Errorf("failed to store original mgmt port interface name: %w", err)
 		}
 	}

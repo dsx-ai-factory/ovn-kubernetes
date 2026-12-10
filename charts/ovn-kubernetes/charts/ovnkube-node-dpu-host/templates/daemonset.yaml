@@ -294,6 +294,8 @@ spec:
               value: {{ default "forOVN0" .Values.nodeMgmtPortNetdev | quote }}
             - name: OVN_NETWORK_SEGMENTATION_ENABLE
               value: {{ hasKey .Values.global "enableNetworkSegmentation" | ternary .Values.global.enableNetworkSegmentation false | quote }}
+            - name: OVN_DISABLE_KUBEVIRT_LIVE_MIGRATION
+              value: {{ .Values.global.disableKubevirtLiveMigration | quote }}
             - name: OVN_NETWORK_CONNECT_ENABLE
               value: {{ default "false" .Values.global.enableNetworkConnect | quote }}
             - name: OVN_DYNAMIC_UDN_ALLOCATION

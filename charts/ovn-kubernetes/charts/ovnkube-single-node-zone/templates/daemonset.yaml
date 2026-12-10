@@ -557,6 +557,8 @@ spec:
           value: {{ default "" .Values.global.lFlowCacheLimitKb | quote }}
         - name: OVN_MULTI_NETWORK_ENABLE
           value: "true"
+        - name: OVN_DISABLE_KUBEVIRT_LIVE_MIGRATION
+          value: {{ .Values.global.disableKubevirtLiveMigration | quote }}
         - name: OVN_NETWORK_QOS_ENABLE
           value: {{ default "false" .Values.global.enableNetworkQos | quote }}
         {{- with .Values.nodeMgmtPortNetdev }}

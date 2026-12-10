@@ -80,6 +80,10 @@ global:
     enable: false
   # -- Whether or not enable ovnkube identity webhook
   enableOvnKubeIdentity: false
+  # -- Reject manually created OVN NADs using reserved network names when the identity webhook is enabled.
+  secureNADNames: true
+  # -- Disable OVN-Kubernetes handling of KubeVirt live migration on all networks.
+  disableKubevirtLiveMigration: false
   # -- Users other than ovnkube-cluster-manager allowed to write the hybrid overlay node subnet annotation
   hybridOverlaySubnetWriters: []
   # -- Whether or not enable network segmentation, aka UDN

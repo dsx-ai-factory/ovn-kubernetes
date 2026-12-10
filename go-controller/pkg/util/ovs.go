@@ -24,23 +24,22 @@ import (
 	kexec "k8s.io/utils/exec"
 
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/config"
-	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/types"
 )
 
 const (
+	ovsdbToolCommand = "ovsdb-tool"
+	ovsVsctlCommand  = "ovs-vsctl"
 	// On Windows we need an increased timeout on OVS commands, because
 	// adding internal ports on a non Hyper-V enabled host will call
 	// external Powershell commandlets.
 	// TODO: Decrease the timeout once port adding is improved on Windows
 	ovsCommandTimeout  = 15
-	ovsVsctlCommand    = "ovs-vsctl"
 	ovsOfctlCommand    = "ovs-ofctl"
 	ovsAppctlCommand   = "ovs-appctl"
 	ovnNbctlCommand    = "ovn-nbctl"
 	ovnSbctlCommand    = "ovn-sbctl"
 	ovnAppctlCommand   = "ovn-appctl"
 	ovsdbClientCommand = "ovsdb-client"
-	ovsdbToolCommand   = "ovsdb-tool"
 	ipCommand          = "ip"
 	powershellCommand  = "powershell"
 	netshCommand       = "netsh"
@@ -135,16 +134,15 @@ func runningPlatform() (string, error) {
 
 // Exec runs various OVN and OVS utilities
 type execHelper struct {
+	vsctlPath       string
 	exec            kexec.Interface
 	ofctlPath       string
-	vsctlPath       string
 	appctlPath      string
 	ovnappctlPath   string
 	nbctlPath       string
 	sbctlPath       string
 	ovnctlPath      string
 	ovsdbClientPath string
-	ovsdbToolPath   string
 	ovnRunDir       string
 	ipPath          string
 	powershellPath  string
@@ -200,11 +198,11 @@ func SetExec(exec kexec.Interface) error {
 		return err
 	}
 
-	runner.ofctlPath, err = exec.LookPath(ovsOfctlCommand)
+	runner.vsctlPath, err = exec.LookPath(ovsVsctlCommand)
 	if err != nil {
 		return err
 	}
-	runner.vsctlPath, err = exec.LookPath(ovsVsctlCommand)
+	runner.ofctlPath, err = exec.LookPath(ovsOfctlCommand)
 	if err != nil {
 		return err
 	}
@@ -242,11 +240,6 @@ func SetExec(exec kexec.Interface) error {
 	if err != nil {
 		return err
 	}
-	runner.ovsdbToolPath, err = exec.LookPath(ovsdbToolCommand)
-	if err != nil {
-		return err
-	}
-
 	return nil
 }
 
@@ -341,6 +334,14 @@ func runWithEnvVars(cmdPath string, envVars []string, args ...string) (*bytes.Bu
 	return RunCmdExecRunner.RunCmd(cmd, cmdPath, envVars, args...)
 }
 
+// RunOVSVsctl runs a command via ovs-vsctl.
+func RunOVSVsctl(args ...string) (string, string, error) {
+	cmdArgs := []string{fmt.Sprintf("--timeout=%d", ovsCommandTimeout)}
+	cmdArgs = append(cmdArgs, args...)
+	stdout, stderr, err := run(runner.vsctlPath, cmdArgs...)
+	return strings.Trim(strings.TrimSpace(stdout.String()), "\""), stderr.String(), err
+}
+
 // RunOVSOfctl runs a command via ovs-ofctl.
 func RunOVSOfctl(args ...string) (string, string, error) {
 	stdout, stderr, err := run(runner.ofctlPath, args...)
@@ -401,48 +402,6 @@ func GetNoFloodPorts(bridgeName string) (map[string]bool, error) {
 		}
 	}
 	return result, nil
-}
-
-// RunOVSVsctl runs a command via ovs-vsctl.
-func RunOVSVsctl(args ...string) (string, string, error) {
-	cmdArgs := []string{fmt.Sprintf("--timeout=%d", ovsCommandTimeout)}
-	cmdArgs = append(cmdArgs, args...)
-	stdout, stderr, err := run(runner.vsctlPath, cmdArgs...)
-	return strings.Trim(strings.TrimSpace(stdout.String()), "\""), stderr.String(), err
-}
-
-// GetOVSOfPort runs get ofport via ovs-vsctl and handle special return strings.
-func GetOVSOfPort(args ...string) (string, string, error) {
-	stdout, stderr, err := RunOVSVsctl(args...)
-	if stdout == "[]" || stdout == "-1" {
-		err = fmt.Errorf("%s return invalid result %s err %s", args, stdout, err)
-	}
-	return stdout, stderr, err
-}
-
-func GetDatapathType(bridge string) (string, error) {
-	br_type, err := getOvsEntry("bridge", bridge, "datapath_type", "")
-	if err != nil {
-		return "", err
-	}
-	return br_type, nil
-}
-
-// getOvsEntry queries the OVS-DB using ovs-vsctl and returns
-// the requested entries.
-func getOvsEntry(table, record, column, key string) (string, error) {
-	args := []string{"--if-exists", "get", table, record}
-	if key != "" {
-		args = append(args, fmt.Sprintf("%s:%s", column, key))
-	} else {
-		args = append(args, column)
-	}
-	stdout, stderr, err := RunOVSVsctl(args...)
-	if err != nil {
-		return "", fmt.Errorf("failed to run 'ovs-vsctl %s': %v: %q",
-			strings.Join(args, " "), err, stderr)
-	}
-	return stdout, err
 }
 
 // RunOVSAppctlWithTimeout runs a command via ovs-appctl.
@@ -540,12 +499,6 @@ func RunOVNSbctlWithTimeout(timeout int, args ...string) (string, string,
 func RunOVSDBClient(args ...string) (string, string, error) {
 	stdout, stderr, err := runOVNretry(runner.ovsdbClientPath, nil, nil, args...)
 	return strings.Trim(strings.TrimSpace(stdout.String()), "\""), stderr.String(), err
-}
-
-// RunOVSDBTool runs an 'ovsdb-tool [OPTIONS] COMMAND [ARG...] command'.
-func RunOVSDBTool(args ...string) (string, string, error) {
-	stdout, stderr, err := run(runner.ovsdbToolPath, args...)
-	return strings.Trim(strings.TrimSpace(stdout.String()), "\""), strings.TrimSpace(stderr.String()), err
 }
 
 // RunOVNSbctl runs a command via ovn-sbctl.
@@ -931,23 +884,6 @@ func SetStaticFDBEntry(bridge, port string, mac net.HardwareAddr, vlanID uint) e
 	return nil
 }
 
-// IsOvsHwOffloadEnabled checks if OvS Hardware Offload is enabled.
-func IsOvsHwOffloadEnabled() (bool, error) {
-	stdout, stderr, err := RunOVSVsctl("--if-exists", "get",
-		"Open_vSwitch", ".", "other_config:hw-offload")
-	if err != nil {
-		klog.Errorf("Failed to get output from ovs-vsctl --if-exists get Open_vSwitch . "+
-			"other_config:hw-offload stderr(%s) : %v", stderr, err)
-		return false, err
-	}
-
-	// For the case if the hw-offload key doesn't exist, we check for empty output.
-	if len(stdout) == 0 || stdout == "false" {
-		return false, nil
-	}
-	return true, nil
-}
-
 type OvsDbProperties struct {
 	AppCtl  func(timeout int, args ...string) (string, string, error)
 	DbAlias string
@@ -983,68 +919,4 @@ func GetExternalIDValByKey(keyValString, key string) string {
 		}
 	}
 	return ""
-}
-
-// GetOVSPortPodInfo gets OVS interface associated pod information (sandbox/NAD),
-// returns false if the OVS interface does not exists
-func GetOVSPortPodInfo(hostIfName string) (bool, string, string, error) {
-	stdout, stderr, err := RunOVSVsctl("--no-heading", "--format=csv", "--data=bare",
-		"--columns=external_ids", "find", "Interface", "name="+hostIfName)
-	if err != nil {
-		return false, "", "", fmt.Errorf("failed to get OVS interface %s, stderr %v: %v", hostIfName, stderr, err)
-	}
-	if stdout == "" {
-		return false, "", "", nil
-	}
-	sandbox := GetExternalIDValByKey(stdout, "sandbox")
-	nadKey := GetExternalIDValByKey(stdout, types.NADExternalID)
-	// if NAD does not exists, it is default network
-	if nadKey == "" {
-		nadKey = types.DefaultNetworkName
-	}
-	return true, sandbox, nadKey, nil
-}
-
-// GetOVSInterfaceToPodUIDMapFiltered gets OVS interface name to its associated PodUID mapping, for all OVS interfaces listed
-// with the specified ovs argument
-func GetOVSInterfaceToExternalIDMapFiltered(ovsArgs []string) (map[string]map[string]string, error) {
-	ovsArgs = append([]string{"--columns=name,external_ids", "--data=bare", "--no-headings",
-		"--format=csv", "find", "Interface"}, ovsArgs...)
-	out, stderr, err := RunOVSVsctl(ovsArgs...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list ovn-k8s OVS interfaces:, stderr: %q, error: %v", stderr, err)
-	}
-
-	if out == "" {
-		return nil, nil
-	}
-
-	ovsIntefaceToExternalIDMap := map[string]map[string]string{}
-	lines := strings.Split(out, "\n")
-	for _, line := range lines {
-		cols := strings.Split(line, ",")
-		// Note: There are exactly 2 column entries as requested in the ovs query
-		// Col 0: interface name
-		// Col 1: space separated key=val pairs of external_ids attributes
-		if len(cols) < 2 {
-			// should never happen
-			klog.Errorf("Unexpected output: %s, expect \"<name>,<external_ids>\"", line)
-			continue
-		}
-
-		if cols[1] != "" {
-			ovsIntefaceToExternalIDMap[strings.TrimSpace(cols[0])] = map[string]string{}
-			for _, attr := range strings.Split(cols[1], " ") {
-				keyVal := strings.SplitN(attr, "=", 2)
-				if len(keyVal) != 2 {
-					// should never happen
-					klog.Errorf("Unexpected output for interface %s: %s, expect \"<key>=<value>\"", cols[1], attr)
-					continue
-				} else {
-					ovsIntefaceToExternalIDMap[strings.TrimSpace(cols[0])][keyVal[0]] = keyVal[1]
-				}
-			}
-		}
-	}
-	return ovsIntefaceToExternalIDMap, nil
 }
