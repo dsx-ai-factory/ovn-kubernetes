@@ -202,6 +202,13 @@ Both subcharts accept a decimal `min-max` range within 1–65535.
 `ovnVtepIface` optionally selects the interface used to discover the IPv4 or
 IPv6 encapsulation address when `OVN_ENCAP_IP` is unset.
 
+Set `ovnDatapathType` to select the integration bridge datapath, for example
+`system` for kernel OVS or `netdev` for userspace OVS. The full-mode launcher
+writes `ovn-bridge-datapath-type-<chassis>` for a named instance. An unnamed
+instance writes the unsuffixed key, which other controllers on the same OVSDB
+can inherit. An empty value skips the write and preserves any existing key.
+Configure the gateway bridge's datapath separately.
+
 The startup script derives the database directory automatically as
 `/etc/ovn/<chassis-name>`. Readiness probes use `/var/run/ovn/<chassis-name>`,
 including the OVS `host-k8s-nodename` override when present. Empty instance

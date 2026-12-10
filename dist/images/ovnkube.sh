@@ -119,6 +119,7 @@ fi
 # OVNKUBE_ENABLE_KATA_DAN - when true, enable Kata DAN config generation support
 # OVN_INSTANCE_ID - optional OVN-Kubernetes instance ID used to derive a unique local chassis name
 # OVN_BRIDGE_NAME - integration bridge name, defaults to br-${OVN_INSTANCE_ID} for named instances; at most 15 ASCII letters, digits, '_', '.', or '-'
+# OVN_DATAPATH_TYPE - optional OVS datapath type for this controller's integration bridge
 # OVN_CT_ZONE_RANGE - decimal min-max range (1 <= min <= max <= 65535), required for ovn-controller when OVN_INSTANCE_ID is set
 # OVN_VTEP_IFACE - optional interface used to derive OVN_ENCAP_IP when it is not explicitly set
 #                  prefers a global-scope IPv4 address, falling back to a usable global-scope IPv6 address
@@ -270,6 +271,7 @@ ovn_controller_opts=${OVN_CONTROLLER_OPTS:-""}
 ovn_instance_id=${OVN_INSTANCE_ID:-""}
 ovn_chassis_name=""
 ovn_bridge_name=${OVN_BRIDGE_NAME:-""}
+ovn_datapath_type=${OVN_DATAPATH_TYPE:-""}
 ovn_ct_zone_range=${OVN_CT_ZONE_RANGE:-""}
 
 # Validate the derived name unchanged so long or invalid IDs require an explicit bridge.
@@ -1054,6 +1056,7 @@ display_env() {
   echo OVN_CONTROLLER_OPTS ${ovn_controller_opts}
   echo OVN_INSTANCE_ID ${ovn_instance_id}
   echo OVN_BRIDGE_NAME ${ovn_bridge_name}
+  echo OVN_DATAPATH_TYPE ${ovn_datapath_type}
   echo OVN_CT_ZONE_RANGE ${ovn_ct_zone_range}
   echo OVN_RUNDIR ${OVN_RUNDIR}
   echo OVN_DBDIR ${OVN_DBDIR}
@@ -2845,6 +2848,14 @@ ovn-controller() {
     ovs-vsctl set Open_vSwitch . external_ids:${ovn_bridge_key}=\"${ovn_bridge_name}\"
     if [[ $? != 0 ]]; then
       echo "Exiting, failed to set OVS external ID ${ovn_bridge_key}=${ovn_bridge_name}"
+      exit 1
+    fi
+  fi
+  if [[ -n "${ovn_datapath_type}" ]]; then
+    local datapath_type_key
+    datapath_type_key=$(external_id_key ovn-bridge-datapath-type)
+    if ! ovs-vsctl set Open_vSwitch . "external_ids:${datapath_type_key}=${ovn_datapath_type}"; then
+      echo "Exiting, failed to set OVS external ID ${datapath_type_key}=${ovn_datapath_type}" >&2
       exit 1
     fi
   fi

@@ -1487,6 +1487,15 @@ null
 			<td></td>
 		</tr>
 		<tr>
+			<td>ovnkube-single-node-zone.ovnDatapathType</td>
+			<td>string</td>
+			<td><pre lang="json">
+""
+</pre>
+</td>
+			<td>OVS datapath type for this instance's integration bridge, e.g. system or netdev. An empty value skips the OVSDB write.</td>
+		</tr>
+		<tr>
 			<td>ovnkube-single-node-zone.ovnkubeSingleNodeZone.logging.level</td>
 			<td>string</td>
 			<td><pre lang="json">
