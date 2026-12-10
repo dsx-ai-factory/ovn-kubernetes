@@ -50,6 +50,8 @@ var _ = Describe("cni_dpu tests", func() {
 		fakeSriovnetOps = utilMocks.SriovnetOps{}
 		mockNetLinkOps = new(utilMocks.NetLinkOps)
 		existingMockLink = new(netlink_mocks.Link)
+		DeferCleanup(util.SetNetLinkOpMockInst, util.GetNetLinkOps())
+		DeferCleanup(util.SetSriovnetOpsInst, util.GetSriovnetOps())
 		util.SetNetLinkOpMockInst(mockNetLinkOps)
 		util.SetSriovnetOpsInst(&fakeSriovnetOps)
 		existingMockLink.On("Attrs").Return(&netlink.LinkAttrs{HardwareAddr: ovntest.MustParseMAC("00:00:00:01:02:03")})

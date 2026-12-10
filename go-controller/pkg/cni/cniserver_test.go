@@ -158,6 +158,8 @@ func TestCNIServer(t *testing.T) {
 	}
 	// setup mock operations for the sriovnetops
 	mockSriovnetOps := new(util_mocks.SriovnetOps)
+	previous := util.GetSriovnetOps()
+	t.Cleanup(func() { util.SetSriovnetOpsInst(previous) })
 	util.SetSriovnetOpsInst(mockSriovnetOps)
 	mockSriovnetOps.On("IsVfPciVfioBound", "").Return(false)
 

@@ -1118,6 +1118,8 @@ func TestApplyDHCPResultInNS(t *testing.T) {
 		t.Helper()
 		mockNetLinkOps := new(util_mocks.NetLinkOps)
 		mockLink := new(netlink_mocks.Link)
+		previous := util.GetNetLinkOps()
+		t.Cleanup(func() { util.SetNetLinkOpMockInst(previous) })
 		util.SetNetLinkOpMockInst(mockNetLinkOps)
 		mockLink.On("Attrs").Return(&netlink.LinkAttrs{Index: 7, Name: ifName})
 		mockNetLinkOps.On("LinkByName", ifName).Return(mockLink, nil)
