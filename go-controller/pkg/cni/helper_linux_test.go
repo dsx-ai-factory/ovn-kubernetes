@@ -1826,7 +1826,6 @@ func TestPodRequest_deletePodConntrackLiveMigration(t *testing.T) {
 }
 
 func TestConfigureOVS(t *testing.T) {
-	var numOfIngress uint
 	mockLink := new(netlink_mocks.Link)
 	mockNetLinkOps := new(util_mocks.NetLinkOps)
 	mockSriovnetOps := new(util_mocks.SriovnetOps)
@@ -1846,7 +1845,6 @@ func TestConfigureOVS(t *testing.T) {
 	ipnet.IP = ip
 	sandboxID := "deadbeef"
 	ovnPfEncapIpMapping := "enp1s0f0:10.0.0.1,enp193s0f0:10.0.0.193,enp197s0f0:10.0.0.197"
-	numOfIngress = 1
 
 	tests := []struct {
 		desc                  string
@@ -1884,7 +1882,6 @@ func TestConfigureOVS(t *testing.T) {
 				{OnCallMethodName: "LinkByName", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{mockLink, nil}},
 				{OnCallMethodName: "LinkSetMTU", OnCallMethodArgType: []string{"*mocks.Link", "int"}, RetArgList: []interface{}{nil}},
 				{OnCallMethodName: "LinkSetUp", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{nil}},
-				{OnCallMethodName: "CountIngressFilters", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{numOfIngress, nil}},
 			},
 		},
 		{
@@ -1911,7 +1908,6 @@ func TestConfigureOVS(t *testing.T) {
 				{OnCallMethodName: "LinkByName", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{mockLink, nil}},
 				{OnCallMethodName: "LinkSetMTU", OnCallMethodArgType: []string{"*mocks.Link", "int"}, RetArgList: []interface{}{nil}},
 				{OnCallMethodName: "LinkSetUp", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{nil}},
-				{OnCallMethodName: "CountIngressFilters", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{numOfIngress, nil}},
 			},
 		},
 		{
@@ -1936,7 +1932,6 @@ func TestConfigureOVS(t *testing.T) {
 				{OnCallMethodName: "LinkByName", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{mockLink, nil}},
 				{OnCallMethodName: "LinkSetMTU", OnCallMethodArgType: []string{"*mocks.Link", "int"}, RetArgList: []interface{}{nil}},
 				{OnCallMethodName: "LinkSetUp", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{nil}},
-				{OnCallMethodName: "CountIngressFilters", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{numOfIngress, nil}},
 			},
 		},
 		{
@@ -1967,7 +1962,6 @@ func TestConfigureOVS(t *testing.T) {
 				{OnCallMethodName: "LinkByName", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{mockLink, nil}},
 				{OnCallMethodName: "LinkSetMTU", OnCallMethodArgType: []string{"*mocks.Link", "int"}, RetArgList: []interface{}{nil}},
 				{OnCallMethodName: "LinkSetUp", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{nil}},
-				{OnCallMethodName: "CountIngressFilters", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{numOfIngress, nil}},
 			},
 		},
 		{
@@ -2016,7 +2010,6 @@ func TestConfigureOVS(t *testing.T) {
 			},
 			netLinkOpsMockHelper: []ovntest.TestifyMockHelper{
 				{OnCallMethodName: "LinkByName", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{mockLink, nil}},
-				{OnCallMethodName: "CountIngressFilters", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{numOfIngress, nil}},
 				{OnCallMethodName: "LinkSetMTU", OnCallMethodArgType: []string{"*mocks.Link", "int"}, RetArgList: []interface{}{fmt.Errorf("mock error")}},
 			},
 		},
@@ -2042,7 +2035,6 @@ func TestConfigureOVS(t *testing.T) {
 			},
 			netLinkOpsMockHelper: []ovntest.TestifyMockHelper{
 				{OnCallMethodName: "LinkByName", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{mockLink, nil}},
-				{OnCallMethodName: "CountIngressFilters", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{numOfIngress, nil}},
 				{OnCallMethodName: "LinkSetMTU", OnCallMethodArgType: []string{"*mocks.Link", "int"}, RetArgList: []interface{}{nil}},
 				{OnCallMethodName: "LinkSetUp", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{fmt.Errorf("mock error")}},
 			},
