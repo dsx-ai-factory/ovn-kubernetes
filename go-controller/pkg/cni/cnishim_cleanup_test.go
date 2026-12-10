@@ -102,7 +102,7 @@ func TestUnconfigureInterfaceOrphanQoS(t *testing.T) {
 			old := util.GetNetLinkOps()
 			util.SetNetLinkOpMockInst(netlinkOps)
 			t.Cleanup(func() { util.SetNetLinkOpMockInst(old) })
-			pr := &PodRequest{Command: CNIDel, SandboxID: sandbox, netName: types.DefaultNetworkName,
+			pr := &PodRequest{ctx: context.Background(), Command: CNIDel, SandboxID: sandbox, netName: types.DefaultNetworkName,
 				nadKey: types.DefaultNetworkName, IsVFIO: true, CNIConf: &ovncnitypes.NetConf{}}
 			require.NoError(t, (&defaultPodRequestInterfaceOps{}).UnconfigureInterface(pr, c, &PodInterfaceInfo{}, nil, nil))
 			checkPodIngress(t, c, sandbox, "1000")

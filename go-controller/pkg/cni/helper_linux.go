@@ -1139,7 +1139,17 @@ func returnSimulatedNetdevsToHost(netns, hostNS ns.NetNS) error {
 	})
 }
 
-func (*defaultPodRequestInterfaceOps) UnconfigureInterface(pr *PodRequest, ovsClient client.Client, ifInfo *PodInterfaceInfo, podLister corev1listers.PodLister, pod *corev1.Pod) error {
+func (*defaultPodRequestInterfaceOps) UnconfigureInterface(pr *PodRequest, ovsClient client.Client, ifInfo *PodInterfaceInfo, podLister corev1listers.PodLister, pod *corev1.Pod) (err error) {
+	_, span := tracing.StartSpan(pr.ctx, tracing.SpanNameUnconfigureInterface)
+	span.SetAttributes(pr.getSpanAttributes()...)
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+		span.End()
+	}()
+
 	podDesc := fmt.Sprintf("for pod %s/%s NAD %s", pr.PodNamespace, pr.PodName, pr.nadName)
 	klog.V(5).Infof("Tear down interface (%+v) with CNI conf %v %s", *pr, pr.CNIConf, podDesc)
 

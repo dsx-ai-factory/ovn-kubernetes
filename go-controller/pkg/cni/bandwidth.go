@@ -14,6 +14,7 @@ import (
 	"github.com/ovn-kubernetes/libovsdb/ovsdb"
 
 	ovsops "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/libovsdb/ops"
+	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/util"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/vswitchd"
 )
 
@@ -32,7 +33,7 @@ func clearOrphanedPodQoS(ovsClient libovsdbclient.Client, sandboxID string) erro
 }
 
 // clearPodBandwidthOps clears only the same-named, single-interface pod port
-// owned by this sandbox on br-int, leaving bonds and other bridges untouched.
+// owned by this sandbox on the integration bridge.
 func clearPodBandwidthOps(ovsClient libovsdbclient.Client, sandboxID, portName string) ([]ovsdb.Operation, error) {
 	iface, err := ovsops.GetOVSInterface(ovsClient, portName)
 	if errors.Is(err, libovsdbclient.ErrNotFound) {
@@ -54,9 +55,10 @@ func clearPodBandwidthOps(ovsClient libovsdbclient.Client, sandboxID, portName s
 	if port.QOS == nil || len(port.Interfaces) != 1 || port.Interfaces[0] != iface.UUID {
 		return nil, nil
 	}
-	bridge, err := ovsops.GetBridge(ovsClient, "br-int")
+	bridgeName := util.GetOVSIntegrationBridgeName()
+	bridge, err := ovsops.GetBridge(ovsClient, bridgeName)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get br-int for bandwidth cleanup: %w", err)
+		return nil, fmt.Errorf("failed to get bridge %s for bandwidth cleanup: %w", bridgeName, err)
 	}
 	if !slices.Contains(bridge.Ports, port.UUID) {
 		return nil, nil

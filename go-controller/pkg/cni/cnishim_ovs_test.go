@@ -146,7 +146,7 @@ func TestConfigureOVSRollbackAfterClaim(t *testing.T) {
 func TestShimOVSMonitorScope(t *testing.T) {
 	serverClient, realServer := newShimOVSTestServer(t, []libovsdbtest.TestData{
 		&vswitchd.OpenvSwitch{UUID: "ovs", Bridges: []string{"br_int", "br_ex"}, CurCfg: 3, NextCfg: 3,
-			ExternalIDs: map[string]string{"ovn-pf-encap-ip-mapping": "pf0:192.0.2.1"}},
+			ExternalIDs: map[string]string{"ovn-pf-encap-ip-mapping": "pf0:192.0.2.1"}, OtherConfig: map[string]string{"hw-offload": "true"}},
 		&vswitchd.Bridge{UUID: "br_int", Name: "br-int", DatapathType: "netdev", Ports: []string{"port"}},
 		&vswitchd.Bridge{UUID: "br_ex", Name: "br-ex"},
 		&vswitchd.Port{UUID: "port", Name: "pod-port", Interfaces: []string{"iface"}, OtherConfig: map[string]string{"transient": "true"}},
@@ -172,7 +172,7 @@ func TestShimOVSMonitorScope(t *testing.T) {
 				vswitchd.BridgeTable: {"name", "ports"},
 			}
 			if cmd == CNIAdd {
-				wantColumns[vswitchd.OpenvSwitchTable] = []string{"external_ids"}
+				wantColumns[vswitchd.OpenvSwitchTable] = []string{"external_ids", "other_config"}
 				wantColumns[vswitchd.BridgeTable] = append(wantColumns[vswitchd.BridgeTable], "datapath_type")
 			}
 			require.Equal(t, wantColumns, columns)
@@ -201,6 +201,9 @@ func TestShimOVSMonitorScope(t *testing.T) {
 					require.Zero(t, ovs.CurCfg)
 				}
 				require.Equal(t, "pf0:192.0.2.1", ovs.ExternalIDs["ovn-pf-encap-ip-mapping"])
+				offloadEnabled, err := isHWOffloadEnabled(c)
+				require.NoError(t, err)
+				require.True(t, offloadEnabled)
 			} else {
 				if realServer {
 					require.Empty(t, bridge.DatapathType)

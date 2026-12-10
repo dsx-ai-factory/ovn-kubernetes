@@ -248,14 +248,14 @@ func shimOVSMonitorOptions(cmd command) []libovsdbclient.MonitorOption {
 		libovsdbclient.WithTable(iface, &iface.Name, &iface.ExternalIDs),
 	}
 	if cmd == CNIDel {
-		// DEL only detaches ports from br-int; it never claims ports from another bridge.
+		// DEL only detaches ports from the integration bridge.
 		return append(opts, libovsdbclient.WithConditionalTable(bridge, []model.Condition{
-			{Field: &bridge.Name, Function: ovsdb.ConditionEqual, Value: "br-int"},
+			{Field: &bridge.Name, Function: ovsdb.ConditionEqual, Value: util.GetOVSIntegrationBridgeName()},
 		}, &bridge.Name, &bridge.Ports))
 	}
 	ovs := &vswitchd.OpenvSwitch{}
 	return append(opts,
-		libovsdbclient.WithTable(ovs, &ovs.ExternalIDs),
+		libovsdbclient.WithTable(ovs, &ovs.ExternalIDs, &ovs.OtherConfig),
 		// ADD must see all bridge memberships to reject cross-bridge conflicts.
 		libovsdbclient.WithTable(bridge, &bridge.Name, &bridge.Ports, &bridge.DatapathType),
 	)

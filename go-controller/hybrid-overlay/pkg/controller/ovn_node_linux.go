@@ -130,7 +130,7 @@ func (n *NodeController) ensureHybridOverlayOVSTopology(portName string) error {
 		return fmt.Errorf("failed to pin MAC address on OVS bridge %s: %w", extBridgeName, err)
 	}
 
-	operations, err := ovsops.CreateOrUpdateOVSPortOps(n.ovsClient, nil, "br-int", rampInt, &vswitchd.Port{}, &vswitchd.Interface{
+	operations, err := ovsops.CreateOrUpdateOVSPortOps(n.ovsClient, nil, util.GetOVSIntegrationBridgeName(), rampInt, &vswitchd.Port{}, &vswitchd.Interface{
 		Type:        "patch",
 		Options:     map[string]string{"peer": rampExt},
 		ExternalIDs: map[string]string{"iface-id": portName},

@@ -27,6 +27,7 @@ import (
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/config"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/informer"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/kube"
+	ovsops "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/libovsdb/ops"
 	ovntest "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/testing"
 	libovsdbtest "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/testing/libovsdb"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/types"
@@ -313,6 +314,20 @@ var _ = Describe("Hybrid Overlay Node Linux Operations", func() {
 		stopVSwitchd()
 		ovsCleanup.Cleanup()
 		util.ResetNetLinkOpMockInst()
+	})
+
+	It("attaches the hybrid-overlay patch port to the configured integration bridge", func() {
+		const bridgeName = "br-blue"
+		previous := config.Default.OvnBridgeName
+		DeferCleanup(func() { config.Default.OvnBridgeName = previous })
+		config.Default.OvnBridgeName = bridgeName
+		Expect(ovsops.CreateOrUpdateBridge(ovsClient, bridgeName, vswitchd.BridgeFailModeSecure, config.Default.MTU)).To(Succeed())
+
+		n := &NodeController{ovsClient: ovsClient, vxlanPort: uint16(config.HybridOverlay.VXLANPort)}
+		Expect(n.ensureHybridOverlayOVSTopology("hybrid-overlay-port")).To(Succeed())
+		bridge, err := ovsops.GetPortBridge(ovsClient, rampInt)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(bridge.Name).To(Equal(bridgeName))
 	})
 
 	It("requires an OVS client for an OVN node", func() {

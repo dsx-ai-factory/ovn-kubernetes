@@ -14,6 +14,7 @@ import (
 	"github.com/ovn-kubernetes/libovsdb/client"
 	"github.com/ovn-kubernetes/libovsdb/ovsdb"
 
+	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/config"
 	ovsops "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/libovsdb/ops"
 	libovsdbtest "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/testing/libovsdb"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/vswitchd"
@@ -38,6 +39,18 @@ func clearPodBandwidthForTest(ovsClient client.Client, sandboxID, portName strin
 }
 
 func TestClearPodBandwidth(t *testing.T) {
+	for _, bridgeName := range []string{"br-int", "br-blue"} {
+		t.Run(bridgeName, func(t *testing.T) {
+			previous := config.Default.OvnBridgeName
+			t.Cleanup(func() { config.Default.OvnBridgeName = previous })
+			config.Default.OvnBridgeName = bridgeName
+			testClearPodBandwidth(t, bridgeName)
+		})
+	}
+}
+
+func testClearPodBandwidth(t *testing.T, bridgeName string) {
+	t.Helper()
 	ovsUUID := "00000000-0000-0000-0000-000000000001"
 	bridgeUUID := "00000000-0000-0000-0000-000000000002"
 	sandboxPortUUID := "00000000-0000-0000-0000-000000000003"
@@ -49,7 +62,7 @@ func TestClearPodBandwidth(t *testing.T) {
 	ovsClient, cleanup, err := libovsdbtest.NewOVSTestHarness(libovsdbtest.TestSetup{
 		OVSData: []libovsdbtest.TestData{
 			&vswitchd.OpenvSwitch{UUID: ovsUUID, Bridges: []string{bridgeUUID}},
-			&vswitchd.Bridge{UUID: bridgeUUID, Name: "br-int", Ports: []string{sandboxPortUUID, otherPortUUID}},
+			&vswitchd.Bridge{UUID: bridgeUUID, Name: bridgeName, Ports: []string{sandboxPortUUID, otherPortUUID}},
 			&vswitchd.Port{UUID: sandboxPortUUID, Name: "sandbox-port", Interfaces: []string{sandboxIfaceUUID}, QOS: &qosUUID},
 			&vswitchd.Interface{UUID: sandboxIfaceUUID, Name: "sandbox-port", ExternalIDs: map[string]string{"sandbox": "sandboxID"}, IngressPolicingRate: 2000, IngressPolicingBurst: 200},
 			&vswitchd.QoS{UUID: qosUUID, Type: "linux-htb", ExternalIDs: map[string]string{"sandbox": "sandboxID"}},
