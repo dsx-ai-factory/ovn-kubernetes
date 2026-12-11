@@ -510,7 +510,19 @@ func NewOVNKubeControllerWatchFactory(ovnClientset *util.OVNKubeControllerClient
 	if err != nil {
 		return nil, err
 	}
-	wf.informers[NodeType], err = newQueuedInformer(NodeType, wf.iFactory.Core().V1().Nodes().Informer(), wf.stopChan,
+	nodeInformer := wf.NodeCoreInformer().Informer()
+	if err := nodeInformer.AddIndexers(cache.Indexers{
+		util.OvnNodeChassisID: func(obj interface{}) ([]string, error) {
+			chassisID := obj.(*corev1.Node).Annotations[util.OvnNodeChassisID]
+			if chassisID == "" {
+				return nil, nil
+			}
+			return []string{chassisID}, nil
+		},
+	}); err != nil {
+		return nil, fmt.Errorf("failed to index Nodes by chassis ID: %w", err)
+	}
+	wf.informers[NodeType], err = newQueuedInformer(NodeType, nodeInformer, wf.stopChan,
 		defaultNumEventQueues, 10, 30, 50)
 	if err != nil {
 		return nil, err
@@ -1998,6 +2010,20 @@ func (wf *WatchFactory) GetPodsOnNode(namespace, nodeName string) ([]*corev1.Pod
 // GetNodes returns the node specs of all the nodes
 func (wf *WatchFactory) GetNodes() ([]*corev1.Node, error) {
 	return wf.ListNodes(labels.Everything())
+}
+
+// GetNodesByChassisID returns the read-only Nodes advertising chassisID from the controller's informer.
+func (wf *WatchFactory) GetNodesByChassisID(chassisID string) ([]*corev1.Node, error) {
+	objects, err := wf.NodeInformer().GetIndexer().ByIndex(util.OvnNodeChassisID, chassisID)
+	if err != nil {
+		return nil, err
+	}
+
+	nodes := make([]*corev1.Node, 0, len(objects))
+	for _, obj := range objects {
+		nodes = append(nodes, obj.(*corev1.Node))
+	}
+	return nodes, nil
 }
 
 // ListNodes returns nodes that match a selector
