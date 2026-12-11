@@ -483,9 +483,9 @@ func TestDefaultExecRunner_RunCmd(t *testing.T) {
 
 func TestSetExec(t *testing.T) {
 	mockKexecIface := new(mock_k8s_io_utils_exec.Interface)
-	lookPathCalls := 7
+	lookPathCalls := 8
 	if runtime.GOOS == windowsOS {
-		lookPathCalls = 9
+		lookPathCalls = 10
 	}
 	tests := []struct {
 		desc         string
