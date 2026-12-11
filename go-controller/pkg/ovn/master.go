@@ -253,21 +253,20 @@ func (oc *DefaultNetworkController) cleanupNodeResources(nodeName string) error 
 		return fmt.Errorf("failed to clean up node %s gateway: (%w)", nodeName, err)
 	}
 
-	// [SDN-2286]. Relying on syncNodesPeriodic() to delete Chassis when node is deleted or changed from local to remote
-	//chassisTemplateVars := make([]*nbdb.ChassisTemplateVar, 0)
-	//p := func(item *sbdb.Chassis) bool {
-	//	if item.Hostname == nodeName {
-	//		chassisTemplateVars = append(chassisTemplateVars, &nbdb.ChassisTemplateVar{Chassis: item.Name})
-	//		return true
-	//	}
-	//	return false
-	//}
-	//if err := libovsdbops.DeleteChassisWithPredicate(oc.sbClient, p); err != nil {
-	//	return fmt.Errorf("failed to remove the chassis associated with node %s in the OVN SB Chassis table: %v", nodeName, err)
-	//}
-	//if err := libovsdbops.DeleteChassisTemplateVar(oc.nbClient, chassisTemplateVars...); err != nil {
-	//	return fmt.Errorf("failed deleting chassis template variables for %s: %v", nodeName, err)
-	//}
+	chassisTemplateVars := make([]*nbdb.ChassisTemplateVar, 0)
+	p := func(item *sbdb.Chassis) bool {
+		if libovsdbops.ChassisOwnedByNode(item, nodeName) {
+			chassisTemplateVars = append(chassisTemplateVars, &nbdb.ChassisTemplateVar{Chassis: item.Name})
+			return true
+		}
+		return false
+	}
+	if err := libovsdbops.DeleteChassisWithPredicate(oc.sbClient, p); err != nil {
+		return fmt.Errorf("failed to remove the chassis associated with node %s in the OVN SB Chassis table: %v", nodeName, err)
+	}
+	if err := libovsdbops.DeleteChassisTemplateVar(oc.nbClient, chassisTemplateVars...); err != nil {
+		return fmt.Errorf("failed deleting chassis template variables for %s: %v", nodeName, err)
+	}
 	return nil
 }
 
