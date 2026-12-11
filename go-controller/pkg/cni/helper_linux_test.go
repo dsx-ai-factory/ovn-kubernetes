@@ -6,6 +6,7 @@ package cni
 
 import (
 	"context"
+	"embed"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -1310,15 +1311,8 @@ func TestPodRequest_deletePodConntrack(t *testing.T) {
 	}
 }
 
-func readFile(tb testing.TB, filename string) []byte {
-	tb.Helper()
-
-	data, err := os.ReadFile(filename)
-	if err != nil {
-		tb.Fatalf("failed to read input yaml file: %v", err)
-	}
-	return data
-}
+//go:embed testdata/dan-one-network.json testdata/dan-two-network.json
+var danConfigFixtures embed.FS
 
 func TestPodRequest_generateDanConfig(t *testing.T) {
 
@@ -1445,14 +1439,16 @@ func TestPodRequest_generateDanConfig(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 
-			expected := readFile(t, fmt.Sprintf("testdata/%s.json", tc.name))
+			expected, err := danConfigFixtures.ReadFile("testdata/" + tc.name + ".json")
+			require.NoError(t, err)
 			for _, r := range tc.requests {
 				err := r.podRequest.generateDanConfig(r.ifInfo, r.podRequest.CNIConf.DeviceID)
 				require.NoError(t, err)
 			}
 
 			danConfig := getDanConfigPath(config.Default.KataDanConfDir, tc.requests[0].podRequest.SandboxID)
-			actual := readFile(t, danConfig)
+			actual, err := os.ReadFile(danConfig)
+			require.NoError(t, err)
 
 			if diff := cmp.Diff(string(expected), string(actual),
 				cmpopts.AcyclicTransformer("multiline", func(s string) []string {
