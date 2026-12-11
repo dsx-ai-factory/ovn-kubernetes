@@ -28,11 +28,11 @@ import (
 )
 
 // checkPodAnnot defines additional checks for the allowed annotations
-type checkPodAnnot func(nodeLister listers.NodeLister, v annotationChange, pod *corev1.Pod, nodeName string) error
+type checkPodAnnot func(nodeLister listers.NodeLister, boundNode *corev1.Node, v annotationChange, pod *corev1.Pod) error
 
 // interconnectPodAnnotations contains all protected Pod annotations, including the split DPU annotations.
 var interconnectPodAnnotations = map[string]checkPodAnnot{
-	types.OvnPodAnnotationName: func(nodeLister listers.NodeLister, v annotationChange, pod *corev1.Pod, nodeName string) error {
+	types.OvnPodAnnotationName: func(nodeLister listers.NodeLister, node *corev1.Node, v annotationChange, pod *corev1.Pod) error {
 		// Ignore kubevirt pods with live migration, the IP can cross node-subnet boundaries
 		if kubevirt.IsPodLiveMigratable(pod) {
 			return nil
@@ -49,9 +49,12 @@ var interconnectPodAnnotations = map[string]checkPodAnnot{
 			}
 			return err
 		}
-		node, err := nodeLister.Get(nodeName)
-		if err != nil {
-			return fmt.Errorf("could not get info on node %s from client: %w", nodeName, err)
+		nodeName := pod.Spec.NodeName
+		if node == nil {
+			node, err = nodeLister.Get(nodeName)
+			if err != nil {
+				return fmt.Errorf("could not get info on node %s from client: %w", nodeName, err)
+			}
 		}
 
 		subnets, err := util.ParseNodeHostSubnetAnnotation(node, types.DefaultNetworkName)
@@ -176,8 +179,10 @@ func (p PodAdmission) ValidateUpdate(ctx context.Context, oldPod, newPod *corev1
 		return nil, err
 	}
 	identity, podAdmission, nodeName := checkNodeIdentity(p.podAdmissions, req.UserInfo)
+	var boundNode *corev1.Node
 	if p.DPU != nil {
-		if err := p.DPU.checkHost(ctx, req.UserInfo, oldPod.Spec.NodeName); err != nil {
+		boundNode, err = p.DPU.getBoundHost(ctx, req.UserInfo, oldPod.Spec.NodeName)
+		if err != nil {
 			return nil, err
 		}
 		identity = dpuIdentity
@@ -268,7 +273,7 @@ func (p PodAdmission) ValidateUpdate(ctx context.Context, oldPod, newPod *corev1
 		if key == types.OvnPodAnnotationName && identity == dpuHostIdentity {
 			err = p.checkDPUHostPodNetworks(oldPod, newPod)
 		} else if check := p.annotations[key]; check != nil {
-			err = check(p.nodeLister, changes[key], newPod, nodeName)
+			err = check(p.nodeLister, boundNode, changes[key], newPod)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("user: %q is not allowed to set %s on pod %q: %v", req.UserInfo.Username, key, newPod.Name, err)

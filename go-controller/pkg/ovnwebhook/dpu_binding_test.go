@@ -242,6 +242,12 @@ func TestDPUPodNetworkOwnership(t *testing.T) {
 	old := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Annotations: map[string]string{
 		types.OvnPodAnnotationName: "{" + hostAndCluster + "}",
 	}}, Spec: corev1.PodSpec{NodeName: "host"}}
+	// The informer still has the previous binding and the subnets containing outsideIPv4 and outsideIPv6.
+	cachedNode := boundHost(old.Spec.NodeName, "oldserial")
+	cachedNode.Annotations[types.NodeSubnetsAnnotation] = `{"default":["198.51.100.0/24","2001:db8:2::/64"]}`
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+	require.NoError(t, indexer.Add(cachedNode))
+	nodeLister := corelisters.NewNodeLister(indexer)
 	for _, tc := range []struct {
 		name, subnets, entries, wantError string
 	}{
@@ -260,13 +266,13 @@ func TestDPUPodNetworkOwnership(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			node := boundHost(old.Spec.NodeName, "sn1")
 			node.Annotations[types.NodeSubnetsAnnotation] = tc.subnets
-			indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
-			require.NoError(t, indexer.Add(node))
-			validator := NewPodAdmissionWebhook(corelisters.NewNodeLister(indexer), nads, func() bool { return true }, nil)
-			validator.DPU = &DPUAdmission{Group: workloadGroup, Nodes: k8sfake.NewClientset(node).CoreV1().Nodes()}
+			client := k8sfake.NewClientset(node)
+			validator := NewPodAdmissionWebhook(nodeLister, nads, func() bool { return true }, nil)
+			validator.DPU = &DPUAdmission{Group: workloadGroup, Nodes: client.CoreV1().Nodes()}
 			updated := old.DeepCopy()
 			updated.Annotations[types.OvnPodAnnotationName] = "{" + tc.entries + "}"
 			_, err := validator.ValidateUpdate(owner, old, updated)
+			require.Len(t, client.Actions(), 1, "admission should read the bound Node once")
 			if tc.wantError == "" {
 				require.NoError(t, err)
 			} else {

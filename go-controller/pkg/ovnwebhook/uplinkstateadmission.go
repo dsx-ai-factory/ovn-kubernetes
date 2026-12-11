@@ -65,7 +65,8 @@ func (a UplinkStateAdmission) validateWriter(ctx context.Context, state *uplinkv
 		return fmt.Errorf("UplinkState name must match its Uplink and node identity")
 	}
 	if a.DPU != nil {
-		return a.DPU.checkHost(ctx, req.UserInfo, state.Spec.NodeName)
+		_, err = a.DPU.getBoundHost(ctx, req.UserInfo, state.Spec.NodeName)
+		return err
 	}
 	identity, nodeName := nodeCertificateIdentity(req.UserInfo.Username)
 	if identity == "" || nodeName == "" || nodeName != state.Spec.NodeName {

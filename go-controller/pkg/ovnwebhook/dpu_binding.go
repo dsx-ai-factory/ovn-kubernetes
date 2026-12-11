@@ -37,7 +37,7 @@ func (d DPUAdmission) AdmitLease(ctx context.Context, req admission.Request) adm
 	if !ok || nodeName == "" {
 		return admission.Denied(fmt.Sprintf("expected DPU health Lease name %s<host-node-name>", dpulease.NamePrefix))
 	}
-	if err := d.checkHost(ctx, req.UserInfo, nodeName); err != nil {
+	if _, err := d.getBoundHost(ctx, req.UserInfo, nodeName); err != nil {
 		return admission.Denied(err.Error())
 	}
 	return admission.Allowed("")
@@ -66,15 +66,17 @@ func (d DPUAdmission) checkBinding(user authenticationv1.UserInfo, node *corev1.
 	return nil
 }
 
-func (d DPUAdmission) checkHost(ctx context.Context, user authenticationv1.UserInfo, nodeName string) error {
+func (d DPUAdmission) getBoundHost(ctx context.Context, user authenticationv1.UserInfo, nodeName string) (*corev1.Node, error) {
 	if nodeName == "" {
-		return fmt.Errorf("DPU user %q requires an assigned host", user.Username)
+		return nil, fmt.Errorf("DPU user %q requires an assigned host", user.Username)
 	}
-	// A fresh API read observes binding removal or replacement even when the
-	// Node informer used for subnet validation has not processed it yet.
+	// Read from the API server so informer lag cannot hide binding removal or replacement.
 	node, err := d.Nodes.Get(ctx, nodeName, metav1.GetOptions{})
 	if err != nil {
-		return fmt.Errorf("reading DPU binding on node %q: %w", nodeName, err)
+		return nil, fmt.Errorf("reading DPU binding on node %q: %w", nodeName, err)
 	}
-	return d.checkBinding(user, node)
+	if err := d.checkBinding(user, node); err != nil {
+		return nil, err
+	}
+	return node, nil
 }
