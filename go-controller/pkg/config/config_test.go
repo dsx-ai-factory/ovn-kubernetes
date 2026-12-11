@@ -1981,7 +1981,6 @@ udn-allowed-default-services= ns/svc, ns1/svc1
 		})
 	})
 
-
 	// This testcase factory function exists only to ensure that 'runType'
 	// and 'dir' are evaluated when this factory function is called (and
 	// the It() is created), but that the CLI arguments are evaluated only
