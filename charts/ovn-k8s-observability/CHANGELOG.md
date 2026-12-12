@@ -1,3 +1,15 @@
+# 2.4.5
+- alert-rule: measure database and log file growth with `delta` rather than
+  `rate`, so a rotation or truncation that shrinks the file is no longer read
+  as a counter reset and no longer suppresses or distorts the alert. Affects
+  `OvnNBDBDbSize`, `OvnSBDBDbSize`, `OvsDBdbSize`, and
+  `OvnKubeControllerLogFileGrowingTooFast`, whose window and hold are also
+  shortened so growth is caught between typical rotations.
+- alert-rule: cover growth, recovery, and shrinkage for those four rules with
+  component-specific rule tests.
+
+The `dashboard` subchart is unchanged and stays at 2.4.4.
+
 # 2.4.4
 - observability: remove invalid ofctrl seqno update panels
 
