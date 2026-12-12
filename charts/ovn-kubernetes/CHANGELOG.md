@@ -1,3 +1,51 @@
+# 2.4.6
+- node: keep the native device name of the DPU cluster default network's
+  management representor instead of renaming it to `ovn-k8s-mp0`, and move a
+  node upgrading from an earlier release back to that name.
+- node: run a named OVN-Kubernetes stack beside another OVN stack on one Open
+  vSwitch, with its own chassis name, integration bridge, conntrack zone
+  range, and runtime files.
+- node: claim a gateway bridge with an owner external ID and reject one
+  another chassis owns or maps, so two instances cannot overwrite each
+  other's gateway configuration and flows.
+- node: scope management-port synchronization and the stale-port sweep to the
+  configured integration bridge, and stop the sweep removing a primary UDN
+  management port that reports `ofport=-1`.
+- node: exclude a peer instance's integration bridges from uplink discovery,
+  which could otherwise resolve an uplink on the wrong bridge.
+- node: reject an OVN conntrack zone range that overlaps the zones the
+  gateway OpenFlow rules use.
+- ovn: reject an empty or duplicate node chassis ID on first assignment, and
+  honour the owner recorded in the Southbound DB when reconciling, so one
+  node cannot take over another's chassis and encapsulation endpoints.
+- ovn: remove the node-owned chassis and its template variables during node
+  teardown again, rather than leaving them to periodic cleanup.
+- ovn: count ingress qdiscs once per metrics collection rather than dumping
+  per port, which on older kernels dumped the whole namespace each time.
+- helm: issue DPU hosts their own `system:ovn-node-dpu-host:<node>`
+  certificates, limited to the host-side annotations and primary MAC label of
+  their own Node, connection details on pods scheduled there, and their own
+  UplinkStates.
+- helm: bind a remote DPU to the host it is attached to by hardware serial.
+  The host publishes `k8s.ovn.org/dpu-serial` on its own Node, behind
+  `ovnkube-node-dpu-host.publishDPUSerial`, and a DPU in
+  `global.dpuWorkloadGroup` must present a matching authenticated serial on
+  its own fail-closed `/dpu/...` webhook route for every protected write.
+- helm: run the DPU agent as `ovn-node-dpu` and keep `ovn-node-dpu-host` for
+  the host agent, with separate RBAC. The DPU agent uses host API credentials
+  and no longer mounts a local service-account token, and DPU-host read
+  access to NetworkAttachmentDefinitions is granted only where network
+  segmentation, route advertisements, or no-overlay managed routing need it.
+- helm: add `ovnInstanceID`, `ovnBridgeName`, `ovnDatapathType`,
+  `ctZoneRange`, and `ovnVtepIface` to the single-node-zone chart for an
+  instance sharing OVS; `ctZoneRange` is required once `ovnInstanceID` is
+  set. `global.conntrackZone` sets the base zone for the gateway OpenFlow
+  rules, separate from the ovn-controller allocation range.
+- helm: add `global.disableHTTP2`, which disables HTTP/2 in the
+  ovnkube-cluster-manager and ovnkube-controller Kubernetes clients.
+- helm: run the controller at `V4` by default, and move the per-pod UDN
+  lifecycle messages to `V6`.
+
 # 2.4.5
 - ovn: track IP ownership through allocation, startup recovery, and release,
   so a pod cleanup that retries cannot release an address another pod has

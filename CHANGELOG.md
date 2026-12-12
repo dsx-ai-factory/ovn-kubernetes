@@ -7,6 +7,149 @@ its comparison baseline. Small fixes and internal refactoring are omitted.
 Downstream releases are numbered `2.MINOR.PATCH`, where `MINOR` tracks the
 upstream minor release the drop is based on.
 
+## [2.4.6]
+
+Changes since 2.4.5 on `release-2.4`. The upstream baseline moves from
+`release-1.4` at commit
+[`de1098a8d5e9b0a66f9b99fa954e84bdd98827d3`](https://github.com/ovn-kubernetes/ovn-kubernetes/commit/de1098a8d5e9b0a66f9b99fa954e84bdd98827d3)
+to `release-1.4` at commit
+[`e76d1e4168015d150bd0eb78e64bb0652396ce32`](https://github.com/ovn-kubernetes/ovn-kubernetes/commit/e76d1e4168015d150bd0eb78e64bb0652396ce32),
+which carries no upstream tag. The three commits in that window carry the node
+chassis ownership work below, written for this distribution and taken upstream
+first, so it reaches this tree in its upstream form.
+
+### Removals
+
+- **The DPU management representor keeps its native name:** In DPU mode the
+  cluster default network renamed its management VF representor to
+  `ovn-k8s-mp0` before attaching it to the integration bridge. That name is
+  already the host-side management netdevice's, and it collides outright with
+  another OVN-Kubernetes instance sharing the same OVS database. The
+  representor now keeps its discovered name and is tied to the host interface
+  through external IDs, as UDN management representors already were. A node
+  upgrading from an earlier release has the rename undone: the native name is
+  recovered from the saved external ID, or from the link alias when the OVS
+  row is already gone, and setup fails rather than reattaching a colliding
+  name.
+- **Node chassis cleanup is no longer deferred:** Node teardown again removes
+  the node-owned chassis and its template variables, as upstream does, instead
+  of leaving them to periodic cleanup. The deferral existed for a DPU
+  deployment that no longer uses them.
+
+### Networking and IP management
+
+- **Two OVN-Kubernetes stacks on one Open vSwitch:** A stack named with
+  `OVN_INSTANCE_ID` can now share a node's `Open_vSwitch` database with
+  another OVN stack. Its chassis name is derived as
+  `<instance-id>-<node-name>`, its OVN external IDs are scoped to that
+  chassis, and it takes a per-instance integration bridge and conntrack zone
+  range. Run, log, and local database files are isolated per chassis, as are
+  the readiness and `appctl` socket paths, and the encapsulation IP can be
+  derived from a configured VTEP interface. The unnamed instance keeps the
+  legacy names and directories.
+- **Gateway bridges claimed by owner:** Two gateway devices can resolve to the
+  same OVS bridge, letting one instance overwrite the other's configuration
+  and OpenFlow flows. A bridge now carries an `ovn-k8s-gateway-owner` external
+  ID, and a claim is rejected when another chassis owns the bridge, when
+  another instance's bridge mapping names it, or when the bridge shows OVN
+  patch ports but no ownership evidence. Validation and the claim happen in
+  one OVSDB transaction, so a rejected claim leaves nothing behind, and an
+  upgrade adopts an unmarked bridge that the instance's own mappings name.
+- **OVS port cleanup reaching other instances' ports:** Management-port
+  synchronization and the stale-port health check searched the whole shared
+  OVS database, so either could delete a port belonging to another stack. Both
+  are now scoped to the configured integration bridge. The sweep also
+  recognises a primary UDN management port, by canonical name for an internal
+  interface and by management-port external ID for a representor, which it
+  previously deleted when the interface reported `ofport=-1`.
+- **Uplink discovery resolving a peer's bridge:** A DPU sharing OVS with a
+  second OVN instance could find a host representor on the peer's integration
+  bridge and, if that bridge also had a candidate physical uplink, report it as
+  resolved. Discovery now reads the local integration bridge assignments once
+  per attempt, excludes those bridges, and reconciles existing UplinkStates
+  when the assignments change.
+- **Conntrack zones overlapping the gateway block:** An explicit
+  `--ct-zone-range` could overlap the zones the gateway OpenFlow rules use,
+  from the conntrack zone through the reassembly zone at base + 5. Both
+  ovnkube configuration loading and the `ovn-controller` entrypoint now reject
+  such a range, naming the conflicting block, and reject a gateway block that
+  runs past the 16-bit zone space.
+
+### Security and hardening
+
+- **Duplicate chassis IDs overwriting an established chassis:** A node could
+  claim a chassis ID already in use and take over its encapsulation endpoints,
+  breaking traffic to the original node. First assignments on `nodes/status`
+  are now checked for an empty or duplicate ID, reconciliation honours the
+  owner recorded in the Southbound DB rather than the informer index, and
+  inserts, updates, and deletes are guarded so a concurrent write cannot
+  invalidate the check. Adopting a chassis verifies the local OVS system ID,
+  and a renamed node confirms through the API that the previous owner is gone.
+- **DPU hosts given their own node certificates:** The host agent now
+  authenticates as `system:ovn-node-dpu-host:<node>` in the
+  `system:ovn-node-dpu-hosts` group, bootstrapping with the kubelet and
+  renewing with its own certificate. Its writes are limited to the host-side
+  annotations and primary MAC label of its own Node, connection details on
+  pods scheduled there, and its own UplinkStates; connection status stays
+  reserved for the DPU.
+- **A DPU bound to its host by hardware serial:** The host publishes the
+  serial of its attached DPU, read once at startup from the PCI Vital Product
+  Data of its gateway interface, as `k8s.ovn.org/dpu-serial` on its own Node.
+  Only that host's certificate may set, replace, or remove it, enforced by a
+  ValidatingAdmissionPolicy as well as the webhook, so `--extra-allowed-user`
+  does not grant it. Publication is off by default, behind
+  `ovnkube-node-dpu-host.publishDPUSerial`.
+- **Remote DPU workloads restricted to the host they are attached to:** A DPU
+  in the configured `global.dpuWorkloadGroup` must present exactly one
+  authenticated `k8s.ovn.org/dpu-serial` matching the serial published on the
+  Node it writes to — the stored Node for a Node update, the Node its pod is
+  scheduled on for a pod update, and the named host for an UplinkState or a
+  health Lease. Each resource has its own fail-closed `/dpu/...` webhook
+  route, so a request the API server cannot deliver is rejected rather than
+  admitted, and each DPU is held to its gateway, chassis, and networking
+  annotations, pod connection status, and the network entries it owns.
+- **DPU and DPU-host service accounts split:** The DPU agent runs as
+  `ovn-node-dpu` in the DPU cluster and the host agent stays
+  `ovn-node-dpu-host`, with their roles separated accordingly. The DPU agent
+  talks to the host API server, so the automatic mount of its local
+  service-account token is disabled and the host credentials are used for
+  cleanup too. DPU-host read access to NetworkAttachmentDefinitions is now
+  granted only to deployments that enable network segmentation, route
+  advertisements, or no-overlay managed routing.
+- **Unsupported features recorded:** `SECURITY.md` now lists the features this
+  distribution does not support, so a vulnerability report against one is
+  handled as such rather than as a release blocker.
+
+### Observability
+
+- **Log growth alerts firing on shrinking files:** The log file size alerts
+  were written as a `rate` over a gauge, so a rotation that shrank the file
+  read as a counter reset. They now use `delta`, with rule tests covering
+  growth, recovery, and shrinkage.
+- **Repeated namespace-wide qdisc dumps:** Older kernels dump every device
+  even when the request names one link, so one dump per OVS interface was
+  expensive on a busy node. Ingress qdiscs are counted once per collection and
+  each eligible interface is looked up in that snapshot; an incomplete dump or
+  an unresolvable link still reports an unknown value.
+- **Default log volume:** The chart now runs the controller at `V4`, and the
+  per-pod UDN lifecycle messages move to `V6`.
+
+### Deployment and images
+
+- **Chart values for a shared OVS node:** `ovnInstanceID`, `ovnBridgeName`,
+  `ovnDatapathType`, `ctZoneRange`, and `ovnVtepIface` configure a named
+  instance in the single-node-zone chart, with `ctZoneRange` required at
+  render time once `ovnInstanceID` is set. `global.conntrackZone` exposes the
+  base zone for the gateway OpenFlow rules, which is distinct from the
+  ovn-controller allocation range that `ctZoneRange` governs.
+- **HTTP/2 can be turned off:** `global.disableHTTP2` disables HTTP/2 in the
+  ovnkube-cluster-manager and ovnkube-controller Kubernetes clients.
+- **Shared OVS operations documented:** The developer documentation now covers
+  the DPU-first upgrade order, how to verify representor migration before
+  adding the named full-mode stack, the features that have to stay disabled on
+  each stack, and how to find and correct a bridge mapping that conflicts with
+  a peer gateway bridge.
+
 ## [2.4.5]
 
 Changes since 2.4.4 on `release-2.4`. The upstream baseline moves from
