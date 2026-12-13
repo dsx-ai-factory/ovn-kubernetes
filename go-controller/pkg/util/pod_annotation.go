@@ -260,10 +260,24 @@ func MarshalPodAnnotation(annotations map[string]string, podInfo *PodAnnotation,
 		pa.GatewayIPv6LLA = podInfo.GatewayIPv6LLA.String()
 	}
 
-	podNetworks[nadKey] = pa
-	bytes, err := json.Marshal(podNetworks)
+	// Keep the raw JSON for every entry except nadKey. The typed map above
+	// omits fields that this version of podAnnotation does not recognize.
+	// For example, a newer ovnkube-controller on the DPU may add a field to
+	// the default network entry. If the DPU-host CNI drops that field while
+	// updating a secondary DHCP attachment, the webhook rejects the update.
+	entries := make(map[string]json.RawMessage, len(podNetworks)+1)
+	if len(podNetworks) > 0 {
+		if err = json.Unmarshal([]byte(annotations[types.OvnPodAnnotationName]), &entries); err != nil {
+			return nil, fmt.Errorf("failed to unmarshal pod networks: %w", err)
+		}
+	}
+	entries[nadKey], err = json.Marshal(pa)
 	if err != nil {
-		return nil, fmt.Errorf("failed marshaling podNetworks map %v", podNetworks)
+		return nil, fmt.Errorf("failed to marshal pod network %q: %w", nadKey, err)
+	}
+	bytes, err := json.Marshal(entries)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal pod networks: %w", err)
 	}
 	annotations[types.OvnPodAnnotationName] = string(bytes)
 	return annotations, nil

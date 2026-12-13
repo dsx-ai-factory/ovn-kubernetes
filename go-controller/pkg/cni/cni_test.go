@@ -844,6 +844,32 @@ var _ = Describe("DHCP IPAM workload differentiation", func() {
 	}
 
 	Context("cmdAdd", func() {
+		It("preserves unknown default network fields when staging the DHCP MAC and reporting the lease", func() {
+			config.OvnKubeNode.Mode = ovntypes.NodeModeDPUHost
+			const defaultEntry = `{"ip_addresses":["192.0.2.5/24"],"mac_address":"02:00:00:00:00:03","future":9007199254740993}`
+			pod.Annotations[ovntypes.OvnPodAnnotationName] = `{"default":` + defaultEntry + `}`
+			startCNIServer(testing.NewNamespace(podNamespace), pod)
+
+			expectDefaultUnchanged := func() {
+				updated, err := cniServer.clientSet.kclient.CoreV1().Pods(podNamespace).Get(pr.ctx, podName, metav1.GetOptions{})
+				Expect(err).NotTo(HaveOccurred())
+				var entries map[string]json.RawMessage
+				Expect(json.Unmarshal([]byte(updated.Annotations[ovntypes.OvnPodAnnotationName]), &entries)).To(Succeed())
+				Expect(entries).To(HaveKey(nadKey))
+				Expect(string(entries[ovntypes.DefaultNetworkName])).To(Equal(defaultEntry))
+			}
+			dhcpStub.newResult = func() *current.Result {
+				By("checking the staged annotation before the DHCP exchange completes")
+				expectDefaultUnchanged()
+				return &current.Result{IPs: []*current.IPConfig{dhcpIP()}}
+			}
+
+			handlePodRequest()
+			By("checking the annotation after the lease is published")
+			expectDefaultUnchanged()
+			expectDHCPIPsInPodNetworksAnnotation()
+		})
+
 		It("delegates a regular pod to the DHCP CNI plugin daemon", func() {
 			startCNIServer(testing.NewNamespace(podNamespace), pod)
 
