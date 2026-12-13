@@ -1,3 +1,10 @@
+# 2.4.6
+- helm: carry this chart's version with the distribution's, so that a tree
+  checked out at `v2.4.6` holds the observability chart of the same number
+  and the documentation can name one version for both. The rendered chart is
+  unchanged from 2.4.5, and the `alert-rule` and `dashboard` subcharts stay
+  at 2.4.5 and 2.4.4 since neither has anything new.
+
 # 2.4.5
 - alert-rule: measure database and log file growth with `delta` rather than
   `rate`, so a rotation or truncation that shrinks the file is no longer read
