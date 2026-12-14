@@ -70,7 +70,7 @@ func TestPodWebhookSelfExclusion(t *testing.T) {
 		return map[string]any{"metadata": metadata, "spec": spec}
 	}
 	const (
-		self     = "ovnkube-identity"
+		self     = "ovn-identity"
 		kubelet  = "system:node:node1"
 		ovnkNode = "system:ovn-node:node1"
 	)
@@ -92,7 +92,7 @@ func TestPodWebhookSelfExclusion(t *testing.T) {
 	t.Run("bootstrap self pod", func(t *testing.T) { evaluate(t, pod(self, nil, nil), nil, false) })
 	t.Run("ordinary pod", func(t *testing.T) { evaluate(t, pod("", nil, nil), nil, true) })
 	t.Run("spoofed self pod label", func(t *testing.T) {
-		evaluate(t, pod("other", map[string]string{"name": self}, nil), nil, true)
+		evaluate(t, pod("ovnkube-identity", map[string]string{"name": "ovnkube-identity"}, nil), nil, true)
 	})
 	t.Run("ovnkube-node caller on self pod", func(t *testing.T) {
 		evaluateAs(t, ovnkNode, pod(self, nil, nil), pod(self, nil, nil), true)

@@ -88,7 +88,7 @@ webhooks:
         expression: >-
           request.userInfo.username.startsWith('system:ovn-node') ||
           !(request.namespace == "{{ .Values.global.namespace }}" &&
-          has(object.spec.serviceAccountName) && object.spec.serviceAccountName == "ovnkube-identity" &&
+          has(object.spec.serviceAccountName) && object.spec.serviceAccountName == "ovn-identity" &&
           [object, oldObject].all(p, p == null || !has(p.metadata.annotations) ||
             !["k8s.ovn.org/pod-networks", "k8s.ovn.org/dpu.connection-details",
               "k8s.ovn.org/dpu.connection-status"].exists(k, k in p.metadata.annotations)))
