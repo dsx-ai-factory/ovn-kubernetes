@@ -173,20 +173,20 @@ func ContainerMemoryUsageTimeseries(d SdnDashboard, topk bool, container string,
 	labels = append(labels, fmt.Sprintf(`container="%s"`, container))
 	title := "Memory Usage"
 	description := fmt.Sprintf("Working set memory usage of container %s.", container)
-	expr := fmt.Sprintf(`sum by (pod) (container_memory_working_set_bytes{cluster="$cluster", namespace="ovn-kubernetes", %s}) / 1024^3`, strings.Join(labels, ","))
+	expr := fmt.Sprintf(`sum by (pod) (container_memory_working_set_bytes{cluster="$cluster", namespace="ovn-kubernetes", %s})`, strings.Join(labels, ","))
 
 	if topk {
 		title += " (Top K)"
 		description += " Only the $topk pods with the highest average usage over the selected time range are shown."
 		// Rank on the raw gauge instead of the default subquery, which is
 		// cheaper and equivalent for a plain sum.
-		expr = TopKQueryBy(expr, fmt.Sprintf(`sum by (pod) (avg_over_time(container_memory_working_set_bytes{cluster="$cluster", namespace="ovn-kubernetes", %s}[$__range] @ end())) / 1024^3`, strings.Join(labels, ",")))
+		expr = TopKQueryBy(expr, fmt.Sprintf(`sum by (pod) (avg_over_time(container_memory_working_set_bytes{cluster="$cluster", namespace="ovn-kubernetes", %s}[$__range] @ end()))`, strings.Join(labels, ",")))
 	}
 
 	return BaseTimeseries_C2(d).
 		Title(title).
 		Description(description).
-		Unit("decgbytes").
+		Unit("bytes").
 		WithTarget(
 			prometheus.NewDataqueryBuilder().
 				Expr(expr).
