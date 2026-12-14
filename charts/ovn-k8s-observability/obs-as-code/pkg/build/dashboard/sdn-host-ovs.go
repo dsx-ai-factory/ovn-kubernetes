@@ -94,7 +94,7 @@ func (d *HostOvsDashboard) Build() (dashboard.Dashboard, error) {
 		WithRow(dashboard.NewRowBuilder("OVS DB (TOP K)").Id(3).Collapsed(true).
 			WithPanel(hostOvsDbCpuUtilizationRate(d)).
 			WithPanel(hostOvsDbMemoryUtilization(d)).
-			WithPanel(hostOvsJsonRpcDetails(d))).
+			WithPanel(hostOvsDbUnixctlRate(d))).
 
 		// Datapath Row (collapsed)
 		WithRow(dashboard.NewRowBuilder("Datapath (TOP K)").Id(4).Collapsed(true).
@@ -810,10 +810,10 @@ func hostOvsAbnormalConnections(d lib.SdnDashboard) *timeseries.PanelBuilder {
 }
 
 // OVS DB Panel functions
-func hostOvsJsonRpcDetails(d lib.SdnDashboard) *timeseries.PanelBuilder {
+func hostOvsDbUnixctlRate(d lib.SdnDashboard) *timeseries.PanelBuilder {
 	return lib.NewSdnPanelBuilder().
-		Title("JSONRPC DETAILS (TOP K)").
-		Description("The JSON RPC requests processed per second").
+		Title("UNIXCTL CONTROL REQUEST/REPLY RATE (TOP K)").
+		Description("Rate of management/control requests received (RX) and replies sent (TX) by ovsdb-server on the unixctl control socket (.ctl, e.g. ovs-appctl). Does not include OVSDB client database transactions.").
 		Datasource(d.DataSourceRef()).
 		Height(6).
 		Span(12).

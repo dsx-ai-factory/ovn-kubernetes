@@ -47,12 +47,12 @@ var ovnSouthDbCoverageShowMetricsMap = map[string]*metricDetails{
 			"to a remote peer (active connection).",
 	},
 	"unixctl_received": {
-		help: "Another metric that shows how many JSON RPC requests " +
-			"actually received in OVSDB server",
+		help: "Number of control requests received by ovsdb-server on the unixctl " +
+			"control socket (.ctl, e.g. ovn-appctl), not OVSDB client RPCs.",
 	},
 	"unixctl_replied": {
-		help: "Metric showing to how many of received JSON RPC requests " +
-			"OVSDB server actually replied",
+		help: "Number of control replies sent by ovsdb-server on the unixctl " +
+			"control socket (.ctl, e.g. ovn-appctl), not OVSDB client RPCs.",
 	},
 	"util_xalloc": {
 		help: "Registering intensity of memory allocations in OVSDB server",
@@ -88,12 +88,12 @@ var ovnNorthDbCoverageShowMetricsMap = map[string]*metricDetails{
 			"to a remote peer (active connection).",
 	},
 	"unixctl_received": {
-		help: "Another metric that shows how many JSON RPC requests " +
-			"actually received in OVSDB server",
+		help: "Number of control requests received by ovsdb-server on the unixctl " +
+			"control socket (.ctl, e.g. ovn-appctl), not OVSDB client RPCs.",
 	},
 	"unixctl_replied": {
-		help: "Metric showing to how many of received JSON RPC requests " +
-			"OVSDB server actually replied",
+		help: "Number of control replies sent by ovsdb-server on the unixctl " +
+			"control socket (.ctl, e.g. ovn-appctl), not OVSDB client RPCs.",
 	},
 	"util_xalloc": {
 		help: "Registering intensity of memory allocations in OVSDB server",

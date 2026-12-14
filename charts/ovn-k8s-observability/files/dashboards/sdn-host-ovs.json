@@ -933,8 +933,8 @@
               "refId": "B"
             }
           ],
-          "title": "JSONRPC DETAILS (TOP K)",
-          "description": "The JSON RPC requests processed per second",
+          "title": "UNIXCTL CONTROL REQUEST/REPLY RATE (TOP K)",
+          "description": "Rate of management/control requests received (RX) and replies sent (TX) by ovsdb-server on the unixctl control socket (.ctl, e.g. ovs-appctl). Does not include OVSDB client database transactions.",
           "transparent": false,
           "datasource": {
             "type": "prometheus",
