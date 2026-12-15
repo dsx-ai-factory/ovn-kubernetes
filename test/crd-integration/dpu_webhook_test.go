@@ -42,7 +42,7 @@ import (
 
 const dpuGroup = "test:dpus"
 
-// Install the chart's DPU RBAC, UplinkState policy and webhook registrations.
+// Install the chart's DPU RBAC, admission policies and webhook registrations.
 // Keep the rendered paths and match conditions when pointing them at envtest.
 func installDPUAdmission() {
 	GinkgoHelper()
@@ -148,6 +148,15 @@ var _ = Describe("DPU webhook admission", func() {
 		newLease := func() *coordinationv1.Lease {
 			return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "ovn-dpu-" + host.Name, Namespace: "default"}}
 		}
+		renewLease := func(c client.Client) error {
+			lease := newLease()
+			if err := c.Get(ctx, client.ObjectKeyFromObject(lease), lease); err != nil {
+				return err
+			}
+			now := metav1.NowMicro()
+			lease.Spec.RenewTime = &now
+			return c.Update(ctx, lease)
+		}
 		By("requiring the bound DPU to create the host's heartbeat")
 		denied := MatchError(ContainSubstring(`is not bound to node "` + host.Name + `"`))
 		Eventually(func() error { return client.NewDryRunClient(peer).Create(ctx, newLease()) }, 15*time.Second).Should(denied)
@@ -176,15 +185,7 @@ var _ = Describe("DPU webhook admission", func() {
 			{"update UplinkState", "uplinkstate", func(c client.Client) error {
 				return c.Patch(ctx, state.DeepCopy(), patch(`{"status":{"hostInterfaceName":"br-blue"}}`))
 			}},
-			{"renew Lease", "lease", func(c client.Client) error {
-				lease := newLease()
-				if err := c.Get(ctx, client.ObjectKeyFromObject(lease), lease); err != nil {
-					return err
-				}
-				now := metav1.NowMicro()
-				lease.Spec.RenewTime = &now
-				return c.Update(ctx, lease)
-			}},
+			{"renew Lease", "lease", renewLease},
 			{"delete UplinkState", "uplinkstate", func(c client.Client) error {
 				return c.Delete(ctx, state)
 			}},
@@ -226,13 +227,25 @@ var _ = Describe("DPU webhook admission", func() {
 		Expect(k8sClient.Delete(ctx, newLease())).To(Succeed())
 		expectUnavailable("lease", owner.Create(ctx, newLease()))
 
-		By("allowing the host identity to initialize its Lease while the DPU webhook is down")
-		hostCfg := rest.CopyConfig(cfg)
-		hostCfg.Impersonate = rest.ImpersonationConfig{
-			UserName: "system:ovn-node-dpu-host:" + host.Name, Groups: []string{"system:ovn-node-dpu-hosts"},
+		By("enforcing host Lease ownership even while the DPU webhook is down")
+		hostClient := func(username string) client.Client {
+			hostCfg := rest.CopyConfig(cfg)
+			hostCfg.Impersonate = rest.ImpersonationConfig{
+				UserName: username, Groups: []string{"system:ovn-node-dpu-hosts"},
+			}
+			c, err := client.New(hostCfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			return c
 		}
-		hostClient, err := client.New(hostCfg, client.Options{Scheme: k8sClient.Scheme()})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(hostClient.Create(ctx, newLease())).To(Succeed())
+		hostUser := "system:ovn-node-dpu-host:" + host.Name
+		hostOwner, hostPeer := hostClient(hostUser), hostClient(hostUser+"-peer")
+		hostDenied := MatchError(ContainSubstring("DPU hosts may only write their own health Lease"))
+		Eventually(func() error { return client.NewDryRunClient(hostPeer).Create(ctx, newLease()) }, 15*time.Second).Should(hostDenied)
+		Expect(hostPeer.Create(ctx, newLease())).To(hostDenied)
+		Expect(hostClient("system:ovn-node:"+host.Name).Create(ctx, newLease())).To(hostDenied)
+		Expect(hostOwner.Create(ctx, otherLease)).To(hostDenied)
+		Expect(hostOwner.Create(ctx, newLease())).To(Succeed())
+		Expect(renewLease(hostPeer)).To(hostDenied)
+		Expect(renewLease(hostOwner)).To(Succeed())
 	})
 })
