@@ -98,6 +98,7 @@ func TestDPUSecondaryCleanupRetriesRenamedDevice(t *testing.T) {
 		return missing
 	})
 	netlinkOps.On("LinkSetDown", link).Return(nil)
+	netlinkOps.On("LinkSetMTU", link, config.DefaultVFMTU).Return(nil).Twice()
 	netlinkOps.On("LinkSetName", link, info.NetdevName).Run(func(mock.Arguments) {
 		link.Name = info.NetdevName
 	}).Return(nil).Once()

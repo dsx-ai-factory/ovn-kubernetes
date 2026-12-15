@@ -519,6 +519,10 @@ func (pr *PodRequest) cmdDel(clientset *ClientSet, ovsClient client.Client) (res
 			}
 
 			if pr.IsVFIO {
+				// VFIO has no netdevice to restore, so report annotation failures here.
+				if annotationErr != nil {
+					return nil, annotationErr
+				}
 				return response, nil
 			}
 		} else {
