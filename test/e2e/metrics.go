@@ -29,8 +29,8 @@ import (
 // representative subset, not exact values, to stay stable across environments.
 var _ = ginkgo.Describe("e2e OVN/OVS metrics", feature.Metrics, func() {
 	const (
-		ovnMetricsPort = 9476 // --ovn-metrics-bind-address, see dist/images/ovnkube.sh
-		ovsMetricsPort = 9310 // ovs-metrics exporter
+		// Downstream serves OVN and OVS metrics on the ovnkube-node endpoint.
+		nodeMetricsPort = 9410
 
 		controlPlanePodName       = "ovnkube-control-plane"
 		controlPlaneLeaseName     = "ovn-kubernetes-master"
@@ -57,11 +57,12 @@ var _ = ginkgo.Describe("e2e OVN/OVS metrics", feature.Metrics, func() {
 		gomega.Expect(nodePod.Status.PodIP).NotTo(gomega.BeEmpty(), "ovnkube-node pod has no IP")
 	})
 
-	scrapeNoErrorPodIPPort := func(nodePodName, container, ip string, port int) (string, error) {
-		url := "http://" + net.JoinHostPort(ip, strconv.Itoa(port)) + "/metrics"
+	scrapeEndpoint := func(ip string, port int) (string, error) {
+		// ovnkube.sh generates self-signed certificates for the metrics endpoints in CI.
+		url := "https://" + net.JoinHostPort(ip, strconv.Itoa(port)) + "/metrics"
 		stdout, stderr, err := ExecCommandInContainerWithFullOutput(
-			f, ovnNamespace, nodePodName, container,
-			"curl", "-sS", "--max-time", "10", url,
+			f, ovnNamespace, nodePod.Name, getNodeContainerName(),
+			"curl", "-kfsS", "--max-time", "10", url,
 		)
 		if err != nil {
 			return "", fmt.Errorf("curl %s failed: %s", url, stderr)
@@ -72,15 +73,8 @@ var _ = ginkgo.Describe("e2e OVN/OVS metrics", feature.Metrics, func() {
 		return stdout, nil
 	}
 
-	scrapeNoError := func(container string, port int) (string, error) {
-		return scrapeNoErrorPodIPPort(nodePod.Name, container, nodePod.Status.PodIP, port)
-	}
-
-	// scrape is a convenience wrapper that asserts success, for non-retrying contexts.
-	scrape := func(container string, port int) string {
-		body, err := scrapeNoError(container, port)
-		framework.ExpectNoError(err)
-		return body
+	scrapeNode := func() (string, error) {
+		return scrapeEndpoint(nodePod.Status.PodIP, nodeMetricsPort)
 	}
 
 	asserValuePresent := func(body string, name string, value float64) error {
@@ -128,7 +122,8 @@ var _ = ginkgo.Describe("e2e OVN/OVS metrics", feature.Metrics, func() {
 	}
 
 	ginkgo.It("delivers OVN controller and northd metrics, including the loop-collected ones", func() {
-		body := scrape("ovnkube-controller", ovnMetricsPort)
+		body, err := scrapeNode()
+		framework.ExpectNoError(err)
 		assertPresent(body,
 			// northd status/connection metrics (background-loop gauges)
 			"ovn_northd_status",
@@ -145,21 +140,20 @@ var _ = ginkgo.Describe("e2e OVN/OVS metrics", feature.Metrics, func() {
 		)
 	})
 
-	ginkgo.It("delivers OVS metrics from the standalone exporter", func() {
-		body := scrape("ovs-metrics-exporter", ovsMetricsPort)
-		assertPresent(body,
-			"ovs_build_info",
-			"ovs_vswitchd_dp_flows_total",
-		)
+	ginkgo.It("delivers OVS metrics from the node endpoint", func() {
+		body, err := scrapeNode()
+		framework.ExpectNoError(err)
+		assertPresent(body, "ovs_build_info")
+		// ovnkube.sh uses native metrics when ovs-vswitchd supports metrics/show.
+		gomega.Expect(body).To(gomega.MatchRegexp(`(?m)^ovs_vswitchd_(datapath_n_flows|dp_flows_total)[{ ]`),
+			"expected the native or legacy OVS datapath flow count")
 	})
 
 	ginkgo.It("keeps the endpoint responsive to repeated scrapes", func() {
-		// The scrape handler only serializes the in-memory registry (extraction
-		// runs on its own loop), so repeated back-to-back scrapes must all return
-		// promptly and non-empty regardless of daemon load.
+		// Collection has a time budget so consecutive scrapes should stay responsive.
 		for i := 0; i < 5; i++ {
 			gomega.Eventually(func(g gomega.Gomega) {
-				body, err := scrapeNoError("ovnkube-controller", ovnMetricsPort)
+				body, err := scrapeNode()
 				g.Expect(err).NotTo(gomega.HaveOccurred())
 				g.Expect(body).To(gomega.ContainSubstring("ovn_northd_status"))
 			}).Within(20 * time.Second).ProbeEvery(time.Second).Should(gomega.Succeed())
@@ -175,7 +169,8 @@ var _ = ginkgo.Describe("e2e OVN/OVS metrics", feature.Metrics, func() {
 			g.Expect(err).NotTo(gomega.HaveOccurred())
 			g.Expect(lease.Spec.HolderIdentity).NotTo(gomega.BeNil(), "lease has no holder identity")
 			g.Expect(*lease.Spec.HolderIdentity).NotTo(gomega.BeEmpty(), "lease holder identity is empty")
-			leaderNode := *lease.Spec.HolderIdentity
+			// Downstream appends an instance ID to distinguish leaders on the same node.
+			leaderNode, _, _ := strings.Cut(*lease.Spec.HolderIdentity, "_")
 
 			ginkgo.By("finding the leader ovnkube-control-plane pod")
 			pods, err := f.ClientSet.CoreV1().Pods(ovnNamespace).List(ctx, metav1.ListOptions{
@@ -189,7 +184,7 @@ var _ = ginkgo.Describe("e2e OVN/OVS metrics", feature.Metrics, func() {
 			g.Expect(leaderPod.Status.PodIP).NotTo(gomega.BeEmpty(), "ovnkube-control-plane pod has no IP")
 
 			ginkgo.By("scraping the metrics endpoint")
-			body, err := scrapeNoErrorPodIPPort(nodePod.Name, "ovnkube-controller", leaderPod.Status.PodIP, clusterManagerMetricsPort)
+			body, err := scrapeEndpoint(leaderPod.Status.PodIP, clusterManagerMetricsPort)
 			g.Expect(err).NotTo(gomega.HaveOccurred())
 			g.Expect(asserValuePresent(body, "ovnkube_clustermanager_leader", 1.0)).NotTo(gomega.HaveOccurred())
 		}).Within(1 * time.Minute).ProbeEvery(1 * time.Second).Should(gomega.Succeed())
