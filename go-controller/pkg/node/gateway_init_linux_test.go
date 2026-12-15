@@ -261,7 +261,7 @@ func shareGatewayInterfaceTest(app *cli.App, testNS ns.NetNS,
 		netInfo.On("GetPodNetworkAdvertisedOnNodeVRFs", nodeName).Return(nil)
 		netInfo.On("GetNodeGatewayIP", hostSubnets[0]).Return(util.GetNodeGatewayIfAddr(hostSubnets[0]))
 		netInfo.On("GetNodeManagementIP", hostSubnets[0]).Return(util.GetNodeManagementIfAddr(hostSubnets[0]))
-		mp, err := managementport.NewManagementPortController(ovsClient, &existingNode, hostSubnets, "", "", rm, netInfo)
+		mp, err := managementport.NewManagementPortController(context.Background(), ovsClient, &existingNode, hostSubnets, "", "", rm, netInfo)
 		Expect(err).NotTo(HaveOccurred())
 
 		kubeFakeClient := fake.NewSimpleClientset(&corev1.NodeList{
@@ -291,7 +291,7 @@ func shareGatewayInterfaceTest(app *cli.App, testNS ns.NetNS,
 
 		err = util.SetNodeHostSubnetAnnotation(nodeAnnotator, ovntest.MustParseIPNets(nodeSubnet))
 		Expect(err).NotTo(HaveOccurred())
-		err = nodeAnnotator.Run()
+		err = nodeAnnotator.Run(context.Background())
 		Expect(err).NotTo(HaveOccurred())
 		wg.Add(1)
 		go func() {
@@ -354,7 +354,7 @@ func shareGatewayInterfaceTest(app *cli.App, testNS ns.NetNS,
 			Expect(err).NotTo(HaveOccurred())
 
 			ifAddrs := ovntest.MustParseIPNets(eth0CIDR)
-			sharedGw, err := newGateway(
+			sharedGw, err := newGateway(context.Background(),
 				nodeName,
 				ovntest.MustParseIPNets(nodeSubnet),
 				gatewayNextHops,
@@ -409,13 +409,13 @@ func shareGatewayInterfaceTest(app *cli.App, testNS ns.NetNS,
 			}
 			err = sharedGw.Init(stop, wg)
 			Expect(err).NotTo(HaveOccurred())
-			err = nodeAnnotator.Run()
+			err = nodeAnnotator.Run(context.Background())
 			Expect(err).NotTo(HaveOccurred())
 
 			// we cannot start the shared gw directly because it will spawn a goroutine that may not be bound to the test netns
 			// Start does two things, starts nodeIPManager which spawns a go routine and also starts openflow manager by spawning a go routine
 			//sharedGw.Start()
-			sharedGw.nodeIPManager.sync()
+			sharedGw.nodeIPManager.sync(context.Background())
 			if setNodeIP {
 				// updateOVNEncapIPAndReconnect should have written the
 				// node primary IP into Open_vSwitch.external_ids.
@@ -648,7 +648,7 @@ func shareGatewayInterfaceDPUTest(app *cli.App, testNS ns.NetNS,
 
 		err = util.SetNodeHostSubnetAnnotation(nodeAnnotator, ovntest.MustParseIPNets(nodeSubnet))
 		Expect(err).NotTo(HaveOccurred())
-		err = nodeAnnotator.Run()
+		err = nodeAnnotator.Run(context.Background())
 		Expect(err).NotTo(HaveOccurred())
 
 		ifAddrs := ovntest.MustParseIPNets(hostCIDR)
@@ -700,7 +700,7 @@ func shareGatewayInterfaceDPUTest(app *cli.App, testNS ns.NetNS,
 			defer stopVSwitchd()
 			gatewayNextHops, gatewayIntf, err := getGatewayNextHops(ovsClient)
 			Expect(err).NotTo(HaveOccurred())
-			sharedGw, err := newGateway(
+			sharedGw, err := newGateway(context.Background(),
 				nodeName,
 				ovntest.MustParseIPNets(nodeSubnet),
 				gatewayNextHops,
@@ -726,13 +726,13 @@ func shareGatewayInterfaceDPUTest(app *cli.App, testNS ns.NetNS,
 			err = sharedGw.Init(stop, wg)
 			Expect(err).NotTo(HaveOccurred())
 
-			err = nodeAnnotator.Run()
+			err = nodeAnnotator.Run(context.Background())
 			Expect(err).NotTo(HaveOccurred())
 
 			// we cannot start the shared gw directly because it will spawn a goroutine that may not be bound to the test netns
 			// Start does two things, starts nodeIPManager which spawns a go routine and also starts openflow manager by spawning a go routine
 			//sharedGw.Start()
-			sharedGw.nodeIPManager.sync()
+			sharedGw.nodeIPManager.sync(context.Background())
 			// we cannot start openflow manager directly because it spawns a go routine
 			// FIXME: extract openflow manager func from the spawning of a go routine so it can be called directly below.
 			sharedGw.openflowManager.syncFlows()
@@ -850,9 +850,9 @@ func shareGatewayInterfaceDPUHostTest(app *cli.App, testNS ns.NetNS, uplinkName,
 
 			nodeAnnotator := kube.NewNodeAnnotator(k, existingNode.Name)
 
-			err := nc.initGatewayDPUHostPreStart(net.ParseIP(hostIP), nodeAnnotator)
+			err := nc.initGatewayDPUHostPreStart(context.Background(), net.ParseIP(hostIP), nodeAnnotator)
 			Expect(err).NotTo(HaveOccurred())
-			err = nc.initGatewayDPUHost()
+			err = nc.initGatewayDPUHost(context.Background())
 			Expect(err).NotTo(HaveOccurred())
 
 			link, err := netlink.LinkByName(uplinkName)
@@ -1104,11 +1104,11 @@ OFPT_GET_CONFIG_REPLY (xid=0x4): frags=normal miss_send_len=0`
 		netInfo.On("GetPodNetworkAdvertisedOnNodeVRFs", nodeName).Return(nil)
 		netInfo.On("GetNodeGatewayIP", hostSubnets[0]).Return(util.GetNodeGatewayIfAddr(hostSubnets[0]))
 		netInfo.On("GetNodeManagementIP", hostSubnets[0]).Return(util.GetNodeManagementIfAddr(hostSubnets[0]))
-		mp, err := managementport.NewManagementPortController(ovsClient, &existingNode, hostSubnets, "", "", rm, netInfo)
+		mp, err := managementport.NewManagementPortController(context.Background(), ovsClient, &existingNode, hostSubnets, "", "", rm, netInfo)
 		Expect(err).NotTo(HaveOccurred())
 
 		if util.IsNetworkSegmentationSupportEnabled() {
-			err = configureUDNServicesNFTables()
+			err = configureUDNServicesNFTables(context.Background())
 			Expect(err).NotTo(HaveOccurred())
 		}
 
@@ -1144,7 +1144,7 @@ OFPT_GET_CONFIG_REPLY (xid=0x4): frags=normal miss_send_len=0`
 
 		err = util.SetNodeHostSubnetAnnotation(nodeAnnotator, ovntest.MustParseIPNets(nodeSubnet))
 		Expect(err).NotTo(HaveOccurred())
-		err = nodeAnnotator.Run()
+		err = nodeAnnotator.Run(context.Background())
 		Expect(err).NotTo(HaveOccurred())
 		ip, ipNet, _ := net.ParseCIDR(eth0CIDR)
 		ipNet.IP = ip
@@ -1174,7 +1174,7 @@ OFPT_GET_CONFIG_REPLY (xid=0x4): frags=normal miss_send_len=0`
 			gatewayNextHops, gatewayIntf, err := getGatewayNextHops(ovsClient)
 			Expect(err).NotTo(HaveOccurred())
 			ifAddrs := ovntest.MustParseIPNets(eth0CIDR)
-			localGw, err := newGateway(
+			localGw, err := newGateway(context.Background(),
 				nodeName,
 				ovntest.MustParseIPNets(nodeSubnet),
 				gatewayNextHops,
@@ -1211,13 +1211,13 @@ OFPT_GET_CONFIG_REPLY (xid=0x4): frags=normal miss_send_len=0`
 			err = localGw.Init(stop, wg)
 			Expect(err).NotTo(HaveOccurred())
 
-			err = nodeAnnotator.Run()
+			err = nodeAnnotator.Run(context.Background())
 			Expect(err).NotTo(HaveOccurred())
 
 			// we cannot start the shared gw directly because it will spawn a goroutine that may not be bound to the test netns
 			// Start does two things, starts nodeIPManager which spawns a go routine and also starts openflow manager by spawning a go routine
 			// localGw.Start()
-			localGw.nodeIPManager.sync()
+			localGw.nodeIPManager.sync(context.Background())
 			// updateOVNEncapIPAndReconnect should have written the node
 			// primary IP into Open_vSwitch.external_ids.
 			localOVS, lerr := ovsops.GetOpenvSwitch(ovsClient)

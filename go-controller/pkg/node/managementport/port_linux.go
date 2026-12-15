@@ -70,6 +70,7 @@ type managementPortController struct {
 
 // NewManagementPortController creates a new ManagementPorts
 func NewManagementPortController(
+	ctx context.Context,
 	ovsClient libovsdbclient.Client,
 	node *corev1.Node,
 	hostSubnets []*net.IPNet,
@@ -144,7 +145,7 @@ func NewManagementPortController(
 
 	// setup NFT sets early as gateway initialization depends on it
 	if config.OvnKubeNode.Mode != types.NodeModeDPU {
-		err = SetupManagementPortNFTSets()
+		err = SetupManagementPortNFTSets(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -161,13 +162,13 @@ func (c *managementPortController) GetInterfaceName() string {
 	return types.K8sMgmtIntfName
 }
 
-func (c *managementPortController) start(stopChan <-chan struct{}) error {
+func (c *managementPortController) start(ctx context.Context, stopChan <-chan struct{}) error {
 	// the differenet management port devices are aggregated in 'c.ports' map;
 	// start them all and aggregate the respective reconciliations in a single
 	// function for later use
 	var reconciles []func()
 	for _, port := range c.ports {
-		reconcile, err := start(port, stopChan)
+		reconcile, err := start(ctx, port, stopChan)
 		if err != nil {
 			return err
 		}
@@ -206,12 +207,12 @@ func newManagementPortOVS(cfg *managementPortConfig, routeManager *routemanager.
 	}
 }
 
-func (mp *managementPortOVS) create() error {
+func (mp *managementPortOVS) create(ctx context.Context) error {
 	if mp.ovsClient == nil {
 		return fmt.Errorf("OVS client is required to create the default-network management port")
 	}
 	for _, mgmtPortName := range []string{types.K8sMgmtIntfName, types.K8sMgmtIntfName + "_0"} {
-		if err := syncMgmtPortInterface(mp.ovsClient, mgmtPortName, true); err != nil {
+		if err := syncMgmtPortInterface(ctx, mp.ovsClient, mgmtPortName, true); err != nil {
 			return fmt.Errorf("failed to sync management port: %v", err)
 		}
 	}
@@ -250,24 +251,18 @@ func (mp *managementPortOVS) create() error {
 		return fmt.Errorf("failed to add management port to br-int: %w", err)
 	}
 
-	/* TBD-merge in old (mp *managementPort) Create() to update obsolete portMACaddress annotation, no longer needed
-	if err := util.SetNodeManagementPortMACAddress(nodeAnnotator, macAddr); err != nil {
-		return nil, err
-	}
-	*/
-
-	return createPlatformManagementPort(types.K8sMgmtIntfName, mp.cfg, mp.routeManager)
+	return createPlatformManagementPort(ctx, types.K8sMgmtIntfName, mp.cfg, mp.routeManager)
 }
 
 func (mp *managementPortOVS) reconcilePeriod() time.Duration {
 	return 30 * time.Second
 }
 
-func (mp *managementPortOVS) doReconcile() error {
-	return createPlatformManagementPort(types.K8sMgmtIntfName, mp.cfg, mp.routeManager)
+func (mp *managementPortOVS) doReconcile(ctx context.Context) error {
+	return createPlatformManagementPort(ctx, types.K8sMgmtIntfName, mp.cfg, mp.routeManager)
 }
 
-func tearDownManagementPortConfig(link netlink.Link) error {
+func tearDownManagementPortConfig(ctx context.Context, link netlink.Link) error {
 	if err := util.LinkAddrFlush(link); err != nil {
 		return err
 	}
@@ -293,7 +288,7 @@ func tearDownManagementPortConfig(link netlink.Link) error {
 	tx.Delete(&knftables.Chain{
 		Name: nftMgmtPortChain,
 	})
-	err = nft.Run(context.TODO(), tx)
+	err = nft.Run(ctx, tx)
 	if err != nil && !knftables.IsNotFound(err) {
 		return fmt.Errorf("could not clear the nftables chain for management port: %v", err)
 	}
@@ -496,7 +491,7 @@ func setupManagementPortConfig(link netlink.Link, cfg *managementPortConfig, rou
 // setupManagementPortNFTSets sets up the NFT sets that the management port SNAR
 // rules rely on. These sets are written to by other componets so they are setup
 // independantly and as early as possible.
-func SetupManagementPortNFTSets() error {
+func SetupManagementPortNFTSets(ctx context.Context) error {
 	nft, err := nodenft.GetNFTablesHelper()
 	if err != nil {
 		return err
@@ -531,7 +526,7 @@ func SetupManagementPortNFTSets() error {
 		Flags:   []knftables.SetFlag{knftables.IntervalFlag},
 	})
 
-	err = nft.Run(context.TODO(), tx)
+	err = nft.Run(ctx, tx)
 	if err != nil {
 		return fmt.Errorf("could not add nftables sets for management port: %v", err)
 	}
@@ -540,7 +535,7 @@ func SetupManagementPortNFTSets() error {
 
 // setupManagementPortNFTChain sets up the management port SNAT chain and rules.
 // Relies on the sets from setupManagementPortNFTSets.
-func setupManagementPortNFTChain(interfaceName string, cfg *managementPortConfig) error {
+func setupManagementPortNFTChain(ctx context.Context, interfaceName string, cfg *managementPortConfig) error {
 	counterIfDebug := ""
 	if config.Logging.Level > 4 {
 		counterIfDebug = "counter"
@@ -675,14 +670,14 @@ func setupManagementPortNFTChain(interfaceName string, cfg *managementPortConfig
 		})
 	}
 
-	err = nft.Run(context.TODO(), tx)
+	err = nft.Run(ctx, tx)
 	if err != nil {
 		return fmt.Errorf("could not update nftables rule for management port: %v", err)
 	}
 	return nil
 }
 
-func UpdateNoSNATSubnetsSets(node *corev1.Node, getSubnetsFn func(*corev1.Node) ([]string, error)) error {
+func UpdateNoSNATSubnetsSets(ctx context.Context, node *corev1.Node, getSubnetsFn func(*corev1.Node) ([]string, error)) error {
 	subnetsList, err := getSubnetsFn(node)
 	if err != nil {
 		return fmt.Errorf("error retrieving subnets list: %w", err)
@@ -730,13 +725,13 @@ func UpdateNoSNATSubnetsSets(node *corev1.Node, getSubnetsFn func(*corev1.Node) 
 		tx.Add(elem)
 	}
 
-	return nft.Run(context.TODO(), tx)
+	return nft.Run(ctx, tx)
 }
 
 // createPlatformManagementPort creates a management port attached to the node switch
 // that lets the node access its pods via their private IP address. This is used
 // for health checking and other management tasks.
-func createPlatformManagementPort(interfaceName string, cfg *managementPortConfig, routeManager *routemanager.Controller) error {
+func createPlatformManagementPort(ctx context.Context, interfaceName string, cfg *managementPortConfig, routeManager *routemanager.Controller) error {
 	var link netlink.Link
 	link, err := util.LinkSetUp(interfaceName)
 	if err != nil {
@@ -745,7 +740,7 @@ func createPlatformManagementPort(interfaceName string, cfg *managementPortConfi
 	if err := setupManagementPortConfig(link, cfg, routeManager); err != nil {
 		return err
 	}
-	if err := setupManagementPortNFTChain(interfaceName, cfg); err != nil {
+	if err := setupManagementPortNFTChain(ctx, interfaceName, cfg); err != nil {
 		return err
 	}
 	DelLegacyMgtPortIptRules()
@@ -756,7 +751,7 @@ func createPlatformManagementPort(interfaceName string, cfg *managementPortConfi
 // syncMgmtPortInterface verifies if no other interface configured as management port. This may happen if another
 // interface had been used as management port or Node was running in different mode.
 // If old management port is found, its IP configuration is flushed and interface renamed.
-func syncMgmtPortInterface(ovsClient libovsdbclient.Client, mgmtPortName string, isExpectedToBeInternal bool) error {
+func syncMgmtPortInterface(ctx context.Context, ovsClient libovsdbclient.Client, mgmtPortName string, isExpectedToBeInternal bool) error {
 	if ovsClient == nil {
 		if !config.IsModeDPUHost() {
 			return fmt.Errorf("OVS client is required to sync management port %s in node mode %s",
@@ -764,11 +759,11 @@ func syncMgmtPortInterface(ovsClient libovsdbclient.Client, mgmtPortName string,
 		}
 		// DPU-host is the only production mode without a local OVSDB client.
 		// OVS does not run there, so only a stale host netdevice can be cleaned up.
-		return unconfigureMgmtNetdevicePort(nil, mgmtPortName)
+		return unconfigureMgmtNetdevicePort(ctx, nil, mgmtPortName)
 	}
 	iface, err := ovsops.GetOVSInterface(ovsClient, mgmtPortName)
 	if errors.Is(err, libovsdbclient.ErrNotFound) {
-		return unconfigureMgmtNetdevicePort(ovsClient, mgmtPortName)
+		return unconfigureMgmtNetdevicePort(ctx, ovsClient, mgmtPortName)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to find management port interface %s: %w", mgmtPortName, err)
@@ -799,7 +794,7 @@ func unconfigureMgmtRepresentorPort(ovsClient libovsdbclient.Client, mgmtPortNam
 	return DeleteManagementPortRepInterface(ovsClient, types.DefaultNetworkName, mgmtPortName, savedName)
 }
 
-func unconfigureMgmtNetdevicePort(ovsClient libovsdbclient.Client, mgmtPortName string) error {
+func unconfigureMgmtNetdevicePort(ctx context.Context, ovsClient libovsdbclient.Client, mgmtPortName string) error {
 	link, err := util.GetNetLinkOps().LinkByName(mgmtPortName)
 	if err != nil {
 		if !util.GetNetLinkOps().IsLinkNotFoundError(err) {
@@ -810,7 +805,7 @@ func unconfigureMgmtNetdevicePort(ovsClient libovsdbclient.Client, mgmtPortName 
 	}
 
 	klog.Infof("Found existing management interface %s. Unconfiguring it", mgmtPortName)
-	if err = tearDownManagementPortConfig(link); err != nil {
+	if err = tearDownManagementPortConfig(ctx, link); err != nil {
 		return fmt.Errorf("teardown failed: %v", err)
 	}
 

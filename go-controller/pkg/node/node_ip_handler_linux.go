@@ -7,6 +7,7 @@
 package node
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"strings"
@@ -80,15 +81,16 @@ func newAddressManagerInternal(nodeName string, k kube.Interface, mgmtPort manag
 		syncPeriod:            30 * time.Second,
 	}
 	mgr.nodeAnnotator = kube.NewNodeAnnotator(k, nodeName)
+	ctx := context.Background()
 	if config.IsModeDPU() {
 		if err := mgr.updateHostCIDRs(); err != nil {
 			return nil, fmt.Errorf("failed to update host-cidrs annotations on node %s: %v", nodeName, err)
 		}
-		if err := mgr.nodeAnnotator.Run(); err != nil {
+		if err := mgr.nodeAnnotator.Run(ctx); err != nil {
 			return nil, fmt.Errorf("failed to set host-cidrs annotations on node %s: %v", nodeName, err)
 		}
 	} else {
-		mgr.sync()
+		mgr.sync(ctx)
 	}
 	return mgr, nil
 }
@@ -219,10 +221,11 @@ func (c *addressManager) runInternal(stopChan <-chan struct{}, subscribe subscri
 				addrChanged = c.delAddr(a.LinkAddress)
 			}
 
-			c.handleNodePrimaryAddrChange()
+			ctx := context.Background()
+			c.handleNodePrimaryAddrChange(ctx)
 			if addrChanged || !c.doNodeHostCIDRsMatch() {
 				klog.Infof("Host CIDRs changed to %v. Updating node address annotations.", c.cidrs)
-				err := c.updateNodeAddressAnnotations()
+				err := c.updateNodeAddressAnnotations(ctx)
 				if err != nil {
 					klog.Errorf("Address Manager failed to update node address annotations: %v", err)
 				}
@@ -231,7 +234,8 @@ func (c *addressManager) runInternal(stopChan <-chan struct{}, subscribe subscri
 		case <-addressSyncTimer.C:
 			if subscribed {
 				klog.V(6).Info("Node IP manager calling sync() explicitly")
-				c.sync()
+				ctx := context.Background()
+				c.sync(ctx)
 			} else {
 				if subscribed, addrChan, err = subscribe(); err != nil {
 					klog.Errorf("Error during netlink re-subscribe for IP Manager: %v", err)
@@ -257,7 +261,8 @@ func (c *addressManager) getNetlinkAddrSubFunc(stopChan <-chan struct{}) func() 
 			return false, nil, err
 		}
 		// sync the manager with current addresses on the node
-		c.sync()
+		ctx := context.Background()
+		c.sync(ctx)
 		return true, addrChan, nil
 	}
 }
@@ -272,15 +277,16 @@ func (c *addressManager) addHandlerForAddrChange() {
 	nodeInformer := c.watchFactory.NodeInformer()
 	_, err := nodeInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		UpdateFunc: func(oldObj, newObj interface{}) {
+			ctx := context.Background()
 			oldNode, oldOK := oldObj.(*corev1.Node)
 			newNode, newOK := newObj.(*corev1.Node)
 			if oldOK && newOK && newNode.Name == c.nodeName && nodeEgressIPAnnotationsChanged(oldNode, newNode) {
 				klog.V(5).Infof("Node %s egress IP annotations changed, syncing node IP manager", c.nodeName)
-				c.sync()
-				// c.sync() already calls c.handleNodePrimaryAddrChange, so safe to return
+				c.sync(ctx)
+				// sync already handles primary address changes.
 				return
 			}
-			c.handleNodePrimaryAddrChange()
+			c.handleNodePrimaryAddrChange(ctx)
 		},
 	})
 	if err != nil {
@@ -303,7 +309,7 @@ func nodeEgressIPAnnotationsChanged(oldNode, newNode *corev1.Node) bool {
 }
 
 // updates OVN's EncapIP if the node IP changed
-func (c *addressManager) handleNodePrimaryAddrChange() {
+func (c *addressManager) handleNodePrimaryAddrChange(ctx context.Context) {
 	c.Lock()
 	defer c.Unlock()
 	nodePrimaryAddrChanged, err := c.nodePrimaryAddrChanged()
@@ -313,7 +319,7 @@ func (c *addressManager) handleNodePrimaryAddrChange() {
 	}
 	if nodePrimaryAddrChanged && config.Default.EncapIP == "" && (config.IsModeDPU() || config.IsModeFull()) {
 		klog.Infof("Node primary address changed to %v. Updating OVN encap IP.", c.nodePrimaryAddr)
-		c.updateOVNEncapIPAndReconnect(c.nodePrimaryAddr)
+		c.updateOVNEncapIPAndReconnect(ctx, c.nodePrimaryAddr)
 	}
 }
 
@@ -322,18 +328,18 @@ func (c *addressManager) handleNodePrimaryAddrChange() {
 // by the DPU, so only host-cidrs is maintained; in all other modes the full set
 // (k8s.ovn.org/host-cidrs, k8s.ovn.org/node-primary-ifaddr, k8s.ovn.org/l3-gateway-config)
 // is updated.
-func (c *addressManager) updateNodeAddressAnnotations() error {
+func (c *addressManager) updateNodeAddressAnnotations(ctx context.Context) error {
 	if config.IsModeDPUHost() {
-		return c.updateDPUHostAddressAnnotations()
+		return c.updateDPUHostAddressAnnotations(ctx)
 	}
-	return c.updateGatewayAddressAnnotations()
+	return c.updateGatewayAddressAnnotations(ctx)
 }
 
 // updateDPUHostAddressAnnotations refreshes the host-owned annotations in DPUHost mode:
 // k8s.ovn.org/host-cidrs and k8s.ovn.org/primary-dpu-host-addr. The latter tracks the
 // gateway interface addresses; node-primary-ifaddr and l3-gateway-config are derived
 // from it by the DPU.
-func (c *addressManager) updateDPUHostAddressAnnotations() error {
+func (c *addressManager) updateDPUHostAddressAnnotations(ctx context.Context) error {
 	if err := c.updateHostCIDRs(); err != nil {
 		return err
 	}
@@ -346,13 +352,13 @@ func (c *addressManager) updateDPUHostAddressAnnotations() error {
 		return err
 	}
 
-	return c.nodeAnnotator.Run()
+	return c.nodeAnnotator.Run(ctx)
 }
 
 // updateGatewayAddressAnnotations updates k8s.ovn.org/host-cidrs,
 // k8s.ovn.org/node-primary-ifaddr and k8s.ovn.org/l3-gateway-config from the gateway
 // bridge addresses.
-func (c *addressManager) updateGatewayAddressAnnotations() error {
+func (c *addressManager) updateGatewayAddressAnnotations(ctx context.Context) error {
 	var ifAddrs []*net.IPNet
 
 	node, err := c.watchFactory.GetNode(c.nodeName)
@@ -400,7 +406,7 @@ func (c *addressManager) updateGatewayAddressAnnotations() error {
 	}
 
 	// push all updates to the node
-	return c.nodeAnnotator.Run()
+	return c.nodeAnnotator.Run(ctx)
 }
 
 func (c *addressManager) updateHostCIDRs() error {
@@ -577,7 +583,7 @@ func (c *addressManager) refreshGatewayIfIndex() {
 	c.gatewayIfIndex = link.Attrs().Index
 }
 
-func (c *addressManager) sync() {
+func (c *addressManager) sync(ctx context.Context) {
 	if config.IsModeDPU() {
 		return
 	}
@@ -604,10 +610,10 @@ func (c *addressManager) sync() {
 	}
 
 	addrChanged := c.assignCIDRs(currAddresses)
-	c.handleNodePrimaryAddrChange()
+	c.handleNodePrimaryAddrChange(ctx)
 	if addrChanged || !c.doNodeHostCIDRsMatch() {
 		klog.Infof("Node address changed to %v. Updating annotations.", currAddresses)
-		err := c.updateNodeAddressAnnotations()
+		err := c.updateNodeAddressAnnotations(ctx)
 		if err != nil {
 			klog.Errorf("Address Manager failed to update node address annotations: %v", err)
 		}
@@ -651,7 +657,7 @@ func (c *addressManager) getPrimaryHostEgressIPs() (sets.Set[string], error) {
 }
 
 // updateOVNEncapIPAndReconnect updates encap IP to OVS when the node primary IP changed.
-func (c *addressManager) updateOVNEncapIPAndReconnect(newIP net.IP) {
+func (c *addressManager) updateOVNEncapIPAndReconnect(ctx context.Context, newIP net.IP) {
 	encapIPKey := util.OvnExternalIDKey("ovn-encap-ip")
 	alreadyConfigured := false
 	ovs, err := ovsops.GetOpenvSwitch(c.ovsClient)
@@ -689,7 +695,7 @@ func (c *addressManager) updateOVNEncapIPAndReconnect(newIP net.IP) {
 		return
 	}
 
-	if err := c.nodeAnnotator.Run(); err != nil {
+	if err := c.nodeAnnotator.Run(ctx); err != nil {
 		klog.Errorf("Failed to set node %s annotations: %v", c.nodeName, err)
 		return
 	}

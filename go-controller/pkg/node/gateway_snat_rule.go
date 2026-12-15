@@ -4,6 +4,7 @@
 package node
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"strings"
@@ -66,7 +67,7 @@ func (nc *DefaultNodeNetworkController) updateL3GatewayConfig(nodeAnnotator kube
 	if err := util.SetL3GatewayConfig(nodeAnnotator, l3GwConfig); err != nil {
 		return err
 	}
-	return nodeAnnotator.Run()
+	return nodeAnnotator.Run(context.Background())
 }
 
 func getCustomGwSnatRules(ovsClient libovsdbclient.Client) (string, error) {

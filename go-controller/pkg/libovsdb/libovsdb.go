@@ -114,13 +114,6 @@ func NewSBClientWithEndpoint(endpoint string, stopCh <-chan struct{}, opts ...cl
 		return nil, err
 	}
 
-	if config.Gateway.DisableUDNARPNDPFlood {
-		// used by the MAC binding controller
-		dbModel.SetIndexes(map[string][]model.ClientIndex{
-			sbdb.MACBindingTable: {{Columns: []model.ColumnKey{{Column: "logical_port"}}}},
-		})
-	}
-
 	c, err := newClient(endpoint, dbModel, opts...)
 	if err != nil {
 		return nil, err
@@ -188,10 +181,6 @@ func NewNBClientWithEndpoint(endpoint string, stopCh <-chan struct{}, opts ...cl
 		nbdb.LogicalSwitchTable: {{Columns: []model.ColumnKey{{Column: "name"}}}},
 		nbdb.LogicalRouterTable: {{Columns: []model.ColumnKey{{Column: "name"}}}},
 		nbdb.QoSTable:           {{Columns: []model.ColumnKey{{Column: "external_ids", Key: types.PrimaryIDKey}}}},
-	}
-	if config.Gateway.DisableUDNARPNDPFlood {
-		// used by the MAC binding controller
-		indexes[nbdb.StaticMACBindingTable] = []model.ClientIndex{{Columns: []model.ColumnKey{{Column: "logical_port"}}}}
 	}
 	dbModel.SetIndexes(indexes)
 
