@@ -96,8 +96,8 @@ var _ = Describe("Healthcheck tests", func() {
 
 	Describe("checkForStaleOVSInternalPorts", func() {
 		DescribeTable("only removes failed ports from this instance's integration bridge",
-			func(bridgeName, peerBridgeName string) {
-				config.Default.OvnBridgeName = bridgeName
+			func(instanceID, bridgeName, peerBridgeName string) {
+				config.Default.InstanceID = instanceID
 				failedOfport, validOfport := -1, 5
 				root := &vswitchd.OpenvSwitch{UUID: "root-ovs"}
 				data := []libovsdbtest.TestData{root}
@@ -161,12 +161,12 @@ var _ = Describe("Healthcheck tests", func() {
 					Expect(err).NotTo(HaveOccurred(), "interface %s should be preserved", ifaceName)
 				}
 			},
-			Entry("default integration bridge", "br-int", "br-int-blue"),
-			Entry("named integration bridge", "br-int-blue", "br-int"),
+			Entry("default integration bridge", "", "br-int", "br-int-blue"),
+			Entry("named integration bridge", "blue", "br-int-blue", "br-int"),
 		)
 
 		It("preserves other bridges when this instance's integration bridge is not created yet", func() {
-			config.Default.OvnBridgeName = "br-int-blue"
+			config.Default.InstanceID = "blue"
 			failedOfport := -1
 			port, iface := ovsPortAndInterface("peer-port-uuid", "peer-iface-uuid", "peer-port", nil)
 			iface.Ofport = &failedOfport
@@ -341,11 +341,11 @@ var _ = Describe("Healthcheck tests", func() {
 	})
 
 	Describe("syncManagementPorts", func() {
-		DescribeTable("only cleans OVS management ports on the integration bridge", func(bridgeName, ifaceType string, bridgeExists bool) {
+		DescribeTable("only cleans OVS management ports on the integration bridge", func(instanceID, ifaceType string, bridgeExists bool) {
 			// DPU mode isolates OVS cleanup from the separate Linux-link sweep.
 			config.OvnKubeNode.Mode = types.NodeModeDPU
-			config.Default.OvnBridgeName = bridgeName
-			bridgeName = util.GetOVSIntegrationBridgeName()
+			config.Default.InstanceID = instanceID
+			bridgeName := util.GetOVSIntegrationBridgeName()
 
 			newMgmtPort := func(id, name string, networkID uint) (*vswitchd.Port, *vswitchd.Interface) {
 				extIDs := map[string]string{}
@@ -402,10 +402,10 @@ var _ = Describe("Healthcheck tests", func() {
 		},
 			Entry("internal ports on the default bridge", "", "internal", true),
 			Entry("representors on the default bridge", "", "", true),
-			Entry("internal ports on a configured bridge", "br-instance", "internal", true),
-			Entry("representors on a configured bridge", "br-instance", "", true),
-			Entry("missing bridge does not select peer internal ports", "br-missing", "internal", false),
-			Entry("missing bridge does not select peer representors", "br-missing", "", false),
+			Entry("internal ports on a named bridge", "instance", "internal", true),
+			Entry("representors on a named bridge", "instance", "", true),
+			Entry("missing bridge does not select peer internal ports", "missing", "internal", false),
+			Entry("missing bridge does not select peer representors", "missing", "", false),
 		)
 	})
 

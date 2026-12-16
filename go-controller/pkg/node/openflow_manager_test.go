@@ -590,7 +590,7 @@ func TestOpenFlowManagerDefaultNetOVSBridgeFinder(t *testing.T) {
 		name                  string
 		desc                  string
 		inputPortInfo         string
-		integrationBridge     string
+		instanceID            string
 		expectedBridgeName    string
 		expectedPatchPortName string
 	}{
@@ -616,11 +616,11 @@ patch-br-ex_multi-homing-worker-0.maiqueb.org-to-br-int`,
 			expectedPatchPortName: "patch-br-ex_multi-homing-worker-0.maiqueb.org-to-br-int",
 		},
 		{
-			name:              "input ports with a custom integration bridge",
-			integrationBridge: "br-int-dpu",
+			name:       "named instance ignores default and peer patch ports",
+			instanceID: "dpu",
 			inputPortInfo: `
-port1
-port2
+patch-br-peer_multi-homing-worker-0.maiqueb.org-to-br-int
+patch-br-peer_multi-homing-worker-0.maiqueb.org-to-br-int-dpu2
 patch-vlan2003_ovn_localnet_port-to-br-int-dpu
 patch-br-ex_tenant-blue_multi-homing-worker-0.maiqueb.org-to-br-int-dpu
 patch-br-ex_multi-homing-worker-0.maiqueb.org-to-br-int-dpu`,
@@ -661,11 +661,11 @@ patch-br-ex_multi-homing-worker-0.maiqueb.org-to-br-int`,
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			originalBridge := config.Default.OvnBridgeName
+			originalID := config.Default.InstanceID
 			t.Cleanup(func() {
-				config.Default.OvnBridgeName = originalBridge
+				config.Default.InstanceID = originalID
 			})
-			config.Default.OvnBridgeName = tc.integrationBridge
+			config.Default.InstanceID = tc.instanceID
 			bridgeName, patchPortName := localnetPortInfo(nodeName, tc.inputPortInfo)
 			if bridgeName != tc.expectedBridgeName {
 				t.Errorf("Expected bridge name %q got %q", tc.expectedBridgeName, bridgeName)

@@ -129,7 +129,7 @@ var (
 		RawUDNAllowedDefaultServices:  "default/kubernetes,kube-system/kube-dns",
 		Transport:                     "",
 		KataDanConfDir:                "", // disable by default
-		OvnBridgeName:                 "",
+		InstanceID:                    "",
 		OvnChassisName:                "",
 		CTZoneRange:                   "",
 	}
@@ -428,11 +428,11 @@ type DefaultConfig struct {
 	// Base directory of DAN(Directly Attachable Network) config for Kata Container.
 	KataDanConfDir string `gcfg:"kata-dan-conf-dir"`
 
+	// InstanceID identifies an OVN instance on this node. Empty selects the default instance.
+	InstanceID string
 	// OvnChassisName is the local chassis name used for chassis-scoped OVN
 	// external IDs and the ovn-controller system ID.
 	OvnChassisName string `gcfg:"ovn-chassis-name"`
-	// OvnBridgeName is the integration bridge for this OVN instance, required with OvnChassisName.
-	OvnBridgeName string `gcfg:"ovn-bridge-name"`
 	// CTZoneRange is the optional decimal min-max conntrack-zone range (1-65535) for this chassis.
 	CTZoneRange string `gcfg:"ct-zone-range"`
 
@@ -1394,16 +1394,16 @@ var CommonFlags = []cli.Flag{
 		Value:       Default.KataDanConfDir,
 	},
 	&cli.StringFlag{
-		Name:        "ovn-chassis-name",
-		Usage:       "OVN chassis name used for chassis-scoped OVS external IDs",
-		Destination: &cliConfig.Default.OvnChassisName,
-		Value:       Default.OvnChassisName,
+		Name:        "instance-id",
+		Usage:       "OVN instance ID (DNS label of at most 8 characters, empty for the default instance). Requires ovn-chassis-name when set",
+		Destination: &cliConfig.Default.InstanceID,
+		Value:       Default.InstanceID,
 	},
 	&cli.StringFlag{
-		Name:        "ovn-bridge-name",
-		Usage:       "OVN integration bridge name (at most 15 ASCII letters, digits, _, ., or -; excluding . and ..); required with ovn-chassis-name",
-		Destination: &cliConfig.Default.OvnBridgeName,
-		Value:       Default.OvnBridgeName,
+		Name:        "ovn-chassis-name",
+		Usage:       "OVN chassis name used for chassis-scoped OVS external IDs, requires instance-id",
+		Destination: &cliConfig.Default.OvnChassisName,
+		Value:       Default.OvnChassisName,
 	},
 	&cli.StringFlag{
 		Name:        "ct-zone-range",
@@ -3095,6 +3095,9 @@ func buildDefaultConfig(cli, file *config) error {
 		return fmt.Errorf("cluster subnet is required")
 	}
 
+	// Take the ID only from the CLI so ovnkube uses the same bridge and
+	// chassis that ovnkube.sh selected for ovn-controller.
+	Default.InstanceID = cli.Default.InstanceID
 	if err := validateOVNInstanceConfig(Default); err != nil {
 		return err
 	}

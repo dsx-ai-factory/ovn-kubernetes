@@ -118,8 +118,8 @@ fi
 # OVNKUBE_SKIP_CTMARK_HOSTPORTS - list of tcp/udp ports of host services that must not be subjected to CT-Marking
 # OVNKUBE_SECURE_MGMT_PORT - secure the management port by ACLs. Disabled by default.
 # OVNKUBE_ENABLE_KATA_DAN - when true, enable Kata DAN config generation support
-# OVN_INSTANCE_ID - optional OVN-Kubernetes instance ID used to derive a unique local chassis name
-# OVN_BRIDGE_NAME - integration bridge name, defaults to br-${OVN_INSTANCE_ID} for named instances; at most 15 ASCII letters, digits, '_', '.', or '-'
+# OVN_INSTANCE_ID - DNS label of at most 8 characters, empty for the default instance
+#                   The integration bridge is br-int for the default instance and br-int-<id> otherwise.
 # OVN_DATAPATH_TYPE - optional OVS datapath type for this controller's integration bridge
 # OVN_CT_ZONE_RANGE - decimal min-max range (1 <= min <= max <= 65535), required for ovn-controller when OVN_INSTANCE_ID is set
 # OVN_VTEP_IFACE - optional interface used to derive OVN_ENCAP_IP when it is not explicitly set
@@ -132,21 +132,17 @@ cmd=${1:-""}
 
 bracketify() { case "$1" in *:*) echo "[$1]" ;; *) echo "$1" ;; esac; }
 
-sanitize_ovn_id() {
-  echo "$1" | sed -E 's/[^A-Za-z0-9_.-]+/-/g; s/^-+//; s/-+$//'
+sanitize_ovn_node_name() {
+  printf '%s\n' "$1" | sed -E 's/[^A-Za-z0-9_.-]+/-/g; s/^-+//; s/-+$//'
 }
 
 validate_ovn_instance_config() {
-  local bridge_name="$1" ct_zone_range="$2"
+  local instance_id="$1" ct_zone_range="$2"
   local LC_ALL=C
-  local bridge_pattern='^[A-Za-z0-9_.-]+$'
-  local max_bridge_length=15
+  local instance_id_pattern='^[a-z0-9]([a-z0-9-]{0,6}[a-z0-9])?$'
 
-  if [[ -n "$bridge_name" ]] &&
-     { [[ ${#bridge_name} -gt $max_bridge_length || "$bridge_name" == "." || "$bridge_name" == ".." ]] ||
-       [[ ! "$bridge_name" =~ $bridge_pattern ]]; }; then
-    printf 'invalid OVN_BRIDGE_NAME %s: use 1-15 ASCII letters, digits, _, ., or -; . and .. are not allowed\n' "$bridge_name" >&2
-    echo "Set OVN_BRIDGE_NAME explicitly to a valid name if the derived name is invalid" >&2
+  if [[ -n "$instance_id" && ! "$instance_id" =~ $instance_id_pattern ]]; then
+    printf 'invalid OVN_INSTANCE_ID %s: expected a DNS label of at most 8 characters\n' "$instance_id" >&2
     return 1
   fi
 
@@ -271,17 +267,12 @@ ovn_northd_opts=${OVN_NORTHD_OPTS:-""}
 ovn_controller_opts=${OVN_CONTROLLER_OPTS:-""}
 ovn_instance_id=${OVN_INSTANCE_ID:-""}
 ovn_chassis_name=""
-ovn_bridge_name=${OVN_BRIDGE_NAME:-""}
 ovn_datapath_type=${OVN_DATAPATH_TYPE:-""}
 ovn_ct_zone_range=${OVN_CT_ZONE_RANGE:-""}
 
-# Validate the derived name unchanged so long or invalid IDs require an explicit bridge.
-if [[ -n "$ovn_instance_id" && -z "$ovn_bridge_name" ]]; then
-  ovn_bridge_name="br-${ovn_instance_id}"
-fi
-
 # ovn-controller consumes these settings without going through Go config validation.
-validate_ovn_instance_config "$ovn_bridge_name" "$ovn_ct_zone_range" || exit 1
+validate_ovn_instance_config "$ovn_instance_id" "$ovn_ct_zone_range" || exit 1
+integration_bridge="br-int${ovn_instance_id:+-${ovn_instance_id}}"
 
 # set the log level for ovnkube
 ovnkube_loglevel=${OVNKUBE_LOGLEVEL:-4}
@@ -553,14 +544,7 @@ if [[ ${ovnkube_node_mode} != "dpu-host" &&
 fi
 
 if [[ -n "${ovn_instance_id}" ]]; then
-  ovn_instance_id=$(sanitize_ovn_id "${ovn_instance_id}")
-  if [[ -z "${ovn_instance_id}" ]]; then
-    echo "OVN_INSTANCE_ID must contain at least one valid character. Exiting..."
-    exit 1
-  fi
-  ovn_chassis_name=$(sanitize_ovn_id "${ovn_instance_id}-${K8S_NODE:-${ovn_pod_host}}")
-fi
-if [[ -n "${ovn_chassis_name}" ]]; then
+  ovn_chassis_name="${ovn_instance_id}-$(sanitize_ovn_node_name "${K8S_NODE:-${ovn_pod_host}}")"
   ovn_controller_opts="--ovn-controller-system-id=${ovn_chassis_name} ${ovn_controller_opts}"
 fi
 
@@ -676,11 +660,9 @@ ovn_instance_opts="--conntrack-zone=${ovn_conntrack_zone}"
 ovn_instance_opts+=" --nb-db-location=${OVN_DBDIR}/ovnnb_db.db"
 ovn_instance_opts+=" --sb-db-location=${OVN_DBDIR}/ovnsb_db.db"
 if [[ -n "${ovn_chassis_name}" ]]; then
+  ovn_instance_opts+=" --instance-id=${ovn_instance_id}"
   ovn_instance_opts+=" --ovn-chassis-name=${ovn_chassis_name}"
   ovn_instance_opts+=" --nb-run-dir=${OVN_RUNDIR}/ --sb-run-dir=${OVN_RUNDIR}/"
-fi
-if [[ -n "${ovn_bridge_name}" ]]; then
-  ovn_instance_opts+=" --ovn-bridge-name=${ovn_bridge_name}"
 fi
 if [[ -n "${ovn_ct_zone_range}" ]]; then
   ovn_instance_opts+=" --ct-zone-range=${ovn_ct_zone_range}"
@@ -828,11 +810,8 @@ add_garp_drop_flow() {
     local bridge="$1"
     local cookie="0x0305"
     local priority="498"
-    local integration_bridge="${ovn_bridge_name:-br-int}"
-    # If the bridge and patch port exist, add the flow to the port ending in the configured integration bridge.
-    # FIXME: can we generate the exact name. Its possible we add these flows to the incorrect port when selecting on substring
-    for port_name in $(ovs-vsctl list-ports $bridge); do
-        if [[ "$port_name" == *"-to-${integration_bridge}" ]]; then
+    for port_name in $(ovs-vsctl list-ports "$bridge"); do
+        if [[ "$port_name" == patch-*"-to-${integration_bridge}" ]]; then
             local of_port=$(ovs-vsctl get interface $port_name ofport)
             ovs-ofctl add-flow $bridge "cookie=$cookie,table=0,priority=$priority,in_port=$of_port,arp,arp_op=1,actions=drop" > /dev/null
             break
@@ -1060,7 +1039,7 @@ display_env() {
   echo OVN_NORTHD_OPTS ${ovn_northd_opts}
   echo OVN_CONTROLLER_OPTS ${ovn_controller_opts}
   echo OVN_INSTANCE_ID ${ovn_instance_id}
-  echo OVN_BRIDGE_NAME ${ovn_bridge_name}
+  echo "OVN integration bridge ${integration_bridge}"
   echo OVN_DATAPATH_TYPE ${ovn_datapath_type}
   echo OVN_CT_ZONE_RANGE ${ovn_ct_zone_range}
   echo OVN_RUNDIR ${OVN_RUNDIR}
@@ -1084,7 +1063,6 @@ display_env() {
 
 ovn_debug() {
   wait_for_event attempts=3 local_dbs_ready
-  local integration_bridge="${ovn_bridge_name:-br-int}"
 
   # get ovs/ovn info from the node for debug purposes (uses local NB/SB unix sockets)
   echo "=========== ovn_debug   hostname: ${ovn_pod_host} ============="
@@ -2848,12 +2826,12 @@ ovn-controller() {
     echo "Exiting, failed to set OVS external ID ${ovn_remote_key}=${ovn_remote}"
     exit 1
   fi
-  if [[ -n "${ovn_bridge_name}" ]]; then
+  if [[ -n "${ovn_instance_id}" ]]; then
     local ovn_bridge_key
     ovn_bridge_key=$(external_id_key ovn-bridge)
-    ovs-vsctl set Open_vSwitch . external_ids:${ovn_bridge_key}=\"${ovn_bridge_name}\"
+    ovs-vsctl set Open_vSwitch . external_ids:${ovn_bridge_key}=\"${integration_bridge}\"
     if [[ $? != 0 ]]; then
-      echo "Exiting, failed to set OVS external ID ${ovn_bridge_key}=${ovn_bridge_name}"
+      echo "Exiting, failed to set OVS external ID ${ovn_bridge_key}=${integration_bridge}"
       exit 1
     fi
   fi

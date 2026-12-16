@@ -463,7 +463,7 @@ var _ = Describe("Node", func() {
 			app.Flags = config.Flags
 		})
 
-		DescribeTable("sets correct OVN external IDs", func(chassis, bridge string, ofintval int) {
+		DescribeTable("sets correct OVN external IDs", func(instanceID, chassis string, ofintval int) {
 			app.Action = func(ctx *cli.Context) error {
 				const (
 					nodeIP   string = "1.2.5.6"
@@ -501,9 +501,9 @@ var _ = Describe("Node", func() {
 					"external_ids:ovn-set-local-ip%[1]s=\"true\"",
 					suffix, nodeIP, interval, ofintval)
 				integrationBridge := "br-int"
-				if bridge != "" {
-					setExternalIDsCmd += fmt.Sprintf(" external_ids:ovn-bridge%s=%s", suffix, bridge)
-					integrationBridge = bridge
+				if instanceID != "" {
+					integrationBridge += "-" + instanceID
+					setExternalIDsCmd += fmt.Sprintf(" external_ids:ovn-bridge%s=%s", suffix, integrationBridge)
 				}
 				setExternalIDsCmd += fmt.Sprintf(" external_ids:hostname%s=\"%s\"", suffix, nodeName)
 				fexec := ovntest.NewFakeExec()
@@ -537,15 +537,15 @@ var _ = Describe("Node", func() {
 
 			args := []string{app.Name, fmt.Sprintf("--openflow-probe=%d", ofintval)}
 			if chassis != "" {
-				args = append(args, "--ovn-chassis-name="+chassis, "--ovn-bridge-name="+bridge)
+				args = append(args, "--instance-id="+instanceID, "--ovn-chassis-name="+chassis)
 			}
 			err := app.Run(args)
 			Expect(err).NotTo(HaveOccurred())
 		},
 			Entry("unnamed default probe", "", "", 0),
 			Entry("unnamed configured probe", "", "", 5),
-			Entry("named default probe", "blue", "br-blue", 0),
-			Entry("named configured probe", "blue", "br-blue", 7),
+			Entry("named default probe", "blue", "blue-node", 0),
+			Entry("named configured probe", "blue", "blue-node", 7),
 		)
 		It("sets non-default OVN encap port", func() {
 			app.Action = func(ctx *cli.Context) error {

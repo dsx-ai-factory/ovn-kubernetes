@@ -2,6 +2,9 @@
 SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 SPDX-License-Identifier: Apache-2.0
 */ -}}
+{{- if and .Values.ovnInstanceID (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,6}[a-z0-9])?$" .Values.ovnInstanceID)) -}}
+{{- fail "ovnkube-single-node-zone.ovnInstanceID must be a DNS label of at most 8 characters" -}}
+{{- end -}}
 {{- if and .Values.ovnInstanceID (empty .Values.ctZoneRange) -}}
 {{- fail "ovnkube-single-node-zone.ctZoneRange is required when ovnInstanceID is set" -}}
 {{- end -}}
@@ -120,8 +123,6 @@ spec:
         env:
         - name: OVN_INSTANCE_ID
           value: {{ default "" .Values.ovnInstanceID | quote }}
-        - name: OVN_BRIDGE_NAME
-          value: {{ default "" .Values.ovnBridgeName | quote }}
         - name: OVN_DAEMONSET_VERSION
           value: "1.4.0"
         - name: OVN_LOGLEVEL_NB
@@ -191,8 +192,6 @@ spec:
         env:
         - name: OVN_INSTANCE_ID
           value: {{ default "" .Values.ovnInstanceID | quote }}
-        - name: OVN_BRIDGE_NAME
-          value: {{ default "" .Values.ovnBridgeName | quote }}
         - name: OVN_DAEMONSET_VERSION
           value: "1.4.0"
         - name: OVN_LOGLEVEL_SB
@@ -256,8 +255,6 @@ spec:
               fieldPath: spec.nodeName
         - name: OVN_INSTANCE_ID
           value: {{ default "" .Values.ovnInstanceID | quote }}
-        - name: OVN_BRIDGE_NAME
-          value: {{ default "" .Values.ovnBridgeName | quote }}
         - name: OVN_DAEMONSET_VERSION
           value: "1.4.0"
         - name: OVN_LOGLEVEL_NORTHD
@@ -385,8 +382,6 @@ spec:
         {{- end }}
         - name: OVN_INSTANCE_ID
           value: {{ default "" .Values.ovnInstanceID | quote }}
-        - name: OVN_BRIDGE_NAME
-          value: {{ default "" .Values.ovnBridgeName | quote }}
         - name: OVN_CT_ZONE_RANGE
           value: {{ default "" .Values.ctZoneRange | quote }}
         {{- if .Values.global.enableCoredumps }}
@@ -695,8 +690,6 @@ spec:
               fieldPath: spec.nodeName
         - name: OVN_INSTANCE_ID
           value: {{ default "" .Values.ovnInstanceID | quote }}
-        - name: OVN_BRIDGE_NAME
-          value: {{ default "" .Values.ovnBridgeName | quote }}
         - name: OVN_CT_ZONE_RANGE
           value: {{ default "" .Values.ctZoneRange | quote }}
         {{- with .Values.ovnDatapathType }}

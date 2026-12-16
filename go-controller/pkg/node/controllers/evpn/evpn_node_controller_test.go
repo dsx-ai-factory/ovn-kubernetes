@@ -788,14 +788,14 @@ var _ = Describe("EVPN node controller", func() {
 
 	DescribeTable("creates and cleans up EVPN ports on the configured integration bridge", func(cleanup func(*Controller) error) {
 		const (
-			localBridge = "br-evpn"
+			localBridge = "br-int-evpn"
 			peerBridge  = "br-int"
 			localPort   = "ovl2-blue"
 			peerPort    = "ovl2-peer"
 		)
-		previousBridge := config.Default.OvnBridgeName
-		DeferCleanup(func() { config.Default.OvnBridgeName = previousBridge })
-		config.Default.OvnBridgeName = localBridge
+		previousID := config.Default.InstanceID
+		DeferCleanup(func() { config.Default.InstanceID = previousID })
+		config.Default.InstanceID = "evpn"
 		ovsClient, ovsCleanup := newTestOVSClient(localBridge, peerBridge)
 		DeferCleanup(ovsCleanup.Cleanup)
 

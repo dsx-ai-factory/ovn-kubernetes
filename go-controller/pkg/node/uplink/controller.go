@@ -1274,7 +1274,7 @@ func (r defaultOVSBridgeResolver) IntegrationBridges() (sets.Set[string], error)
 func integrationBridgeNames(externalIDs map[string]string) sets.Set[string] {
 	unnamed := externalIDs["ovn-bridge"]
 	if unnamed == "" {
-		unnamed = "br-int"
+		unnamed = ovntypes.DefaultIntegrationBridge
 	}
 	bridges := sets.New(unnamed, util.GetOVSIntegrationBridgeName())
 	// ovnkube.sh publishes ovn-remote-<chassis> before ovn-bridge-<chassis>.

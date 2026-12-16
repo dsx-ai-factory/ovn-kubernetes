@@ -37,14 +37,14 @@ func TestCleanupSharedGatewayPreservesOtherInstance(t *testing.T) {
 			t.Cleanup(func() { _ = config.PrepareTestConfig(); util.ResetRunner() })
 			config.OvnKubeNode.Mode = types.NodeModeFull
 			config.Default.OvnChassisName = "blue"
-			config.Default.OvnBridgeName = "br-blue"
+			config.Default.InstanceID = "blue"
 			root := &vswitchd.OpenvSwitch{UUID: "root-ovs", ExternalIDs: map[string]string{
 				"system-id":                "legacy",
 				"ovn-bridge-mappings-blue": "physnet:br-gw-blue,udn:br-udn-blue,localnet:br-localnet",
 				"ovn-bridge-mappings-red":  "physnet:br-gw-red",
 			}}
 			data := []libovsdbtest.TestData{root}
-			for _, name := range []string{"br-blue", "br-red", "br-gw-blue", "br-gw-red", "br-udn-blue", "br-localnet"} {
+			for _, name := range []string{"br-int", "br-int-blue", "br-int-red", "br-gw-blue", "br-gw-red", "br-udn-blue", "br-localnet"} {
 				root.Bridges = append(root.Bridges, name+"-uuid")
 				bridge := &vswitchd.Bridge{UUID: name + "-uuid", Name: name, Ports: []string{name + "-patch-uuid"}}
 				if name == "br-gw-blue" {
@@ -81,8 +81,8 @@ func TestCleanupSharedGatewayPreservesOtherInstance(t *testing.T) {
 				t.Fatalf("unexpected cleanup result: %v", err)
 			}
 			g := gomega.NewWithT(t)
-			for _, name := range []string{"br-blue", "br-red", "br-gw-blue", "br-gw-red", "br-udn-blue", "br-localnet"} {
-				wantDeleted := !foreignClaim && (name == "br-blue" || name == "br-gw-blue" || name == "br-udn-blue")
+			for _, name := range []string{"br-int", "br-int-blue", "br-int-red", "br-gw-blue", "br-gw-red", "br-udn-blue", "br-localnet"} {
+				wantDeleted := !foreignClaim && (name == "br-int-blue" || name == "br-gw-blue" || name == "br-udn-blue")
 				if wantDeleted {
 					g.Eventually(func() bool {
 						_, err := ovsops.GetOVSPort(c, name+"-patch")

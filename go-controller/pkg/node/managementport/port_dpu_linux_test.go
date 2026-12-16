@@ -73,9 +73,9 @@ var _ = Describe("Mananagement port DPU tests", func() {
 
 		ovsClient, ovsCleanup, err = libovsdbtest.NewOVSTestHarness(libovsdbtest.TestSetup{
 			OVSData: []libovsdbtest.TestData{
-				&vswitchd.OpenvSwitch{UUID: "root-ovs", Bridges: []string{"br-int-uuid", "br-blue-uuid"}},
+				&vswitchd.OpenvSwitch{UUID: "root-ovs", Bridges: []string{"br-int-uuid", "br-int-blue-uuid"}},
 				&vswitchd.Bridge{UUID: "br-int-uuid", Name: "br-int"},
-				&vswitchd.Bridge{UUID: "br-blue-uuid", Name: "br-blue"},
+				&vswitchd.Bridge{UUID: "br-int-blue-uuid", Name: "br-int-blue"},
 			},
 		})
 		Expect(err).NotTo(HaveOccurred())
@@ -216,11 +216,11 @@ var _ = Describe("Mananagement port DPU tests", func() {
 		DescribeTable("Rejects a conflicting ovn-k8s-mp0 on another bridge before Linux setup",
 			func(ifaceType, savedName, discoveredName string) {
 				config.OvnKubeNode.Mode = types.NodeModeDPU
-				config.Default.OvnBridgeName = "br-blue"
+				config.Default.InstanceID = "blue"
 				addLegacyOVSPort("br-int", ifaceType, savedName)
 				mp := newManagementPortRepresentor(discoveredName, discoveredName, nil, ovsClient)
 
-				Expect(mp.create()).To(MatchError(ContainSubstring("ovn-k8s-mp0 is on bridge br-int, expected br-blue")))
+				Expect(mp.create()).To(MatchError(ContainSubstring("ovn-k8s-mp0 is on bridge br-int, expected br-int-blue")))
 				Expect(netlinkOpsMock.Calls).To(BeEmpty())
 				Expect(execMock.CalledMatchesExpected()).To(BeTrue(), execMock.ErrorDesc)
 			},
@@ -298,10 +298,10 @@ var _ = Describe("Mananagement port DPU tests", func() {
 			netlinkOpsMock.AssertExpectations(GinkgoT())
 		})
 
-		DescribeTable("Restores the discovered legacy representor from its alias without an OVS row", func(bridgeName string) {
+		DescribeTable("Restores the discovered legacy representor from its alias without an OVS row", func(instanceID, bridgeName string) {
 			config.OvnKubeNode.Mode = types.NodeModeDPU
 			config.Default.MTU = 1400
-			config.Default.OvnBridgeName = bridgeName
+			config.Default.InstanceID = instanceID
 			cfg := &managementPortConfig{nodeName: "k8s-worker0"}
 			const repName = "enp3s0f0v0"
 			mgmtPortDpu := newManagementPortRepresentor(types.K8sMgmtIntfName, types.K8sMgmtIntfName, cfg, ovsClient)
@@ -340,8 +340,8 @@ var _ = Describe("Mananagement port DPU tests", func() {
 			Expect(execMock.CalledMatchesExpected()).To(BeTrue(), execMock.ErrorDesc)
 			netlinkOpsMock.AssertExpectations(GinkgoT())
 		},
-			Entry("default integration bridge", "br-int"),
-			Entry("configured integration bridge", "br-instance"),
+			Entry("default integration bridge", "", "br-int"),
+			Entry("named integration bridge", "blue", "br-int-blue"),
 		)
 
 		DescribeTable("Rejects alias recovery without a usable original name", func(alias string) {
@@ -389,7 +389,6 @@ var _ = Describe("Mananagement port DPU tests", func() {
 		DescribeTable("Reports invalid legacy ports on the DPU integration bridge before Linux setup",
 			func(discoveredName, ifaceType, savedName, wantError string) {
 				config.OvnKubeNode.Mode = types.NodeModeDPU
-				config.Default.OvnBridgeName = "br-int"
 				addLegacyOVSPort("br-int", ifaceType, savedName)
 				mp := newManagementPortRepresentor(discoveredName, discoveredName, nil, ovsClient)
 
@@ -411,11 +410,10 @@ var _ = Describe("Mananagement port DPU tests", func() {
 
 		It("Creates our native representor while leaving the full-mode peer's internal ovn-k8s-mp0 on its bridge", func() {
 			config.OvnKubeNode.Mode = types.NodeModeDPU
-			config.Default.OvnBridgeName = "br-int"
 			const repName = "enp3s0f0v0"
 			cfg := &managementPortConfig{nodeName: "k8s-worker0"}
 			mp := newManagementPortRepresentor(repName, repName, cfg, ovsClient)
-			addLegacyOVSPort("br-blue", "internal", "")
+			addLegacyOVSPort("br-int-blue", "internal", "")
 
 			link := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: repName, MTU: config.Default.MTU}}
 			netlinkOpsMock.On("LinkByName", repName).Return(link, nil).Once()
@@ -427,7 +425,7 @@ var _ = Describe("Mananagement port DPU tests", func() {
 
 			Expect(mp.create()).To(Succeed())
 			Expect(mp.link).To(Equal(link))
-			Expect(ovsops.GetPortBridge(ovsClient, types.K8sMgmtIntfName)).To(HaveField("Name", "br-blue"))
+			Expect(ovsops.GetPortBridge(ovsClient, types.K8sMgmtIntfName)).To(HaveField("Name", "br-int-blue"))
 			Expect(execMock.CalledMatchesExpected()).To(BeTrue(), execMock.ErrorDesc)
 			netlinkOpsMock.AssertExpectations(GinkgoT())
 		})

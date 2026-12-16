@@ -1049,11 +1049,7 @@
         },
         "ovnInstanceID": {
           "type": "string",
-          "description": "OVN instance ID; also defaults the integration bridge to br-<instance-id>."
-        },
-        "ovnBridgeName": {
-          "type": "string",
-          "description": "Integration bridge override: 1-15 ASCII letters, digits, '_', '.', or '-'; not '.' or '..'."
+          "description": "OVN instance ID (DNS label of at most 8 characters). Leave empty for br-int. A named instance uses br-int-<instance-id>."
         },
         "ovnDatapathType": {
           "type": "string",
