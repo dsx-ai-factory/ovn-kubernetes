@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -228,6 +229,7 @@ func TestDHCPACKToCNIResult(t *testing.T) {
 		require.ErrorContains(t, err, "has no IP address")
 	})
 }
+
 func TestBuildDHCPConf(t *testing.T) {
 	pr := &PodRequest{
 		CNIConf: &ovncnitypes.NetConf{
@@ -249,6 +251,11 @@ func TestBuildDHCPConf(t *testing.T) {
 	ipam, ok := conf["ipam"].(map[string]any)
 	require.True(t, ok, "ipam section must be an object")
 	assert.Equal(t, "dhcp", ipam["type"])
+	// Option 121 must be requested, or servers that only send requested
+	// options withhold the classless static routes. skipDefault must stay
+	// unset so the plugin still requests the subnet mask and router.
+	assert.Equal(t, []any{map[string]any{"option": "121"}}, ipam["request"],
+		"the dhcp plugin config must request exactly option 121 (classless static routes)")
 }
 
 func TestGetCNIPath(t *testing.T) {
@@ -1155,6 +1162,56 @@ func TestApplyDHCPResultInNS(t *testing.T) {
 		mockNetLinkOps.On("RouteAdd", mock.Anything).Return(os.ErrExist)
 
 		require.NoError(t, applyDHCPResultInNS(ifName, newResult()))
+	})
+
+	t.Run("routes after an existing one are still added", func(t *testing.T) {
+		mockNetLinkOps := setup(t)
+		mockNetLinkOps.On("AddrAdd", mock.Anything, mock.Anything).Return(nil)
+		existing := net.IPNet{IP: net.IPv4(192, 168, 5, 0).To4(), Mask: net.CIDRMask(24, 32)}
+		missing := net.IPNet{IP: net.IPv4(192, 168, 6, 0).To4(), Mask: net.CIDRMask(24, 32)}
+		routeTo := func(dst net.IPNet) any {
+			return mock.MatchedBy(func(r *netlink.Route) bool { return r.Dst.String() == dst.String() })
+		}
+		mockNetLinkOps.On("RouteAdd", routeTo(existing)).Return(os.ErrExist).Once()
+		mockNetLinkOps.On("RouteAdd", routeTo(missing)).Return(nil).Once()
+
+		result := newResult()
+		result.Routes = []*cnitypes.Route{{Dst: existing}, {Dst: missing}}
+		require.NoError(t, applyDHCPResultInNS(ifName, result),
+			"an existing route must not stop the routes after it from being added")
+		mockNetLinkOps.AssertExpectations(t)
+	})
+
+	t.Run("on-link routes are added before the routes through their gateway", func(t *testing.T) {
+		mockNetLinkOps := setup(t)
+		mockNetLinkOps.On("AddrAdd", mock.Anything, mock.Anything).Return(nil)
+		gateway := net.IPv4(192, 0, 2, 1).To4()
+		viaGateway := &cnitypes.Route{
+			Dst: net.IPNet{IP: net.IPv4(10, 0, 0, 0).To4(), Mask: net.CIDRMask(8, 32)},
+			GW:  gateway,
+		}
+		onLink := &cnitypes.Route{
+			Dst:   net.IPNet{IP: gateway, Mask: net.CIDRMask(32, 32)},
+			GW:    net.IPv4zero.To4(),
+			Scope: ptr.To(int(netlink.SCOPE_LINK)),
+		}
+		// Like the kernel, refuse a route through a gateway that no
+		// installed route reaches yet.
+		var added []string
+		mockNetLinkOps.On("RouteAdd", mock.Anything).Return(func(r *netlink.Route) error {
+			if r.Gw != nil && !r.Gw.IsUnspecified() && !slices.Contains(added, onLink.Dst.String()) {
+				return fmt.Errorf("network is unreachable")
+			}
+			added = append(added, r.Dst.String())
+			return nil
+		})
+
+		result := newResult()
+		result.Routes = []*cnitypes.Route{viaGateway, onLink}
+		require.NoError(t, applyDHCPResultInNS(ifName, result),
+			"a gateway route listed before its on-link route must not fail")
+		assert.Equal(t, []string{onLink.Dst.String(), viaGateway.Dst.String()}, added,
+			"the on-link route must be added first, then the route through its gateway")
 	})
 
 	t.Run("addr add failure is fatal", func(t *testing.T) {

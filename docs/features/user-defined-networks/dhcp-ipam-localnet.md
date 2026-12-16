@@ -67,6 +67,29 @@ This feature does not currently support:
 * Combining `DHCP` mode with `subnets` — `subnets` must be omitted when
   `ipam.mode` is `DHCP`.
 
+## DHCP-Advertised Routes
+
+OVN-Kubernetes requests classless static routes (DHCP option 121, RFC 3442)
+from the server, in addition to the subnet mask and router. A server that
+does not send option 121 is still accepted.
+
+* **Regular pods.** The routes the server advertises are installed on the
+  pod interface. Routes without a gateway (on-link) are installed first, so
+  a route through a gateway outside the leased subnet works whichever order
+  the server lists them in. Pod creation fails if a route cannot be
+  installed.
+* **Default route.** When the server sends option 121, the router option is
+  ignored, as RFC 3442 requires. A default route from DHCP is kept only when
+  the attachment requests the default route; otherwise the pod's primary
+  network keeps it.
+* **Same destination on several attachments.** If another interface of the
+  pod already has a route to the same destination with the same metric, the
+  kernel keeps that one and the new route is skipped. Pod creation still
+  succeeds and the skip is logged by the CNI.
+* **KubeVirt VMs.** The routes are only reported in the CNI result. Nothing
+  is installed in the pod; the guest's own DHCP client installs the routes
+  it requests.
+
 ## API Overview
 
 Set `spec.network.localnet.ipam.mode` to `DHCP` on a `Secondary` role
