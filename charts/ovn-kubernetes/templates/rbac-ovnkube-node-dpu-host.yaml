@@ -49,6 +49,47 @@ subjects:
     namespace: {{ .Values.global.namespace }}
   {{- end }}
 
+{{- if .Values.global.enableOvnKubeIdentity }}
+---
+# Hosts initialize the heartbeat before monitoring it. Check the certificate
+# in the API server so startup does not depend on the DPU serial webhook.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ovnkube-dpu-host-lease-ownership
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Values.global.namespace | quote }}
+    resourceRules:
+      - apiGroups: ["coordination.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["leases"]
+        scope: Namespaced
+  matchConditions:
+    - name: dpu-host
+      expression: >-
+        request.userInfo.username.startsWith('system:ovn-node-dpu-host:') ||
+        (has(request.userInfo.groups) && 'system:ovn-node-dpu-hosts' in request.userInfo.groups)
+  validations:
+    - expression: >-
+        request.name.startsWith('ovn-dpu-') && request.name != 'ovn-dpu-' &&
+        request.userInfo.username == 'system:ovn-node-dpu-host:' + request.name.substring(size('ovn-dpu-'))
+      message: "DPU hosts may only write their own health Lease"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ovnkube-dpu-host-lease-ownership
+spec:
+  policyName: ovnkube-dpu-host-lease-ownership
+  validationActions: [Deny]
+{{- end }}
+
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

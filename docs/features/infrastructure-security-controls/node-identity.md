@@ -176,6 +176,17 @@ owns. The host retains ownership of the binding (the `k8s.ovn.org/dpu-serial`
 annotation it writes on its own Node to identify the attached DPU) and
 localnet DHCP entries.
 
+## DPU health Lease ownership
+
+With `global.enableOvnKubeIdentity` enabled, the DPU-host chart installs a
+`ValidatingAdmissionPolicy` alongside the host's Lease Role. In the OVN
+namespace, `system:ovn-node-dpu-host:<node>` can create or update only
+`ovn-dpu-<node>`. The API server checks the request name against the
+certificate username, so the host can initialize its Lease even when the
+identity webhook is down. This check works without `global.dpuWorkloadGroup`.
+With node identity disabled, hosts share a service account and the policy
+cannot distinguish them.
+
 In the host cluster's OVN namespace, the DPU workload group can create or
 update only a health Lease named `ovn-dpu-<host-node-name>`. On each write,
 admission reads that host Node and requires its published serial to match
@@ -229,8 +240,9 @@ creation.
 
 For members of `global.dpuWorkloadGroup`, the API server uses dedicated
 routes that also cover UplinkState updates and deletes, plus health Lease
-creation and updates in the host cluster's OVN namespace. For the route
-list and serial checks, see [Authenticating the DPU workload](#authenticating-the-dpu-workload).
+creation and updates in the host cluster's OVN namespace. See
+[Authenticating the DPU workload](#authenticating-the-dpu-workload) and
+[DPU health Lease ownership](#dpu-health-lease-ownership).
 
 For cluster-wide pod annotation protection, see [Security](security.md#protected-pod-annotations).
 

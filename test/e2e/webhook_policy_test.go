@@ -94,7 +94,7 @@ func TestDPUWebhookRouting(t *testing.T) {
 		delete(expected, resource)
 		wantHooks := 2
 		if resource == "lease" {
-			wantHooks = 1 // Only the DPU group needs admission for Leases.
+			wantHooks = 1 // The API server checks DPU-host Leases in-process.
 		}
 		if len(config.Webhooks) != wantHooks {
 			t.Fatalf("%s: expected %d webhooks", resource, wantHooks)
