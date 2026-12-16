@@ -570,12 +570,23 @@ func (pr *PodRequest) execDHCPDel() error {
 // first shipped in containernetworking/plugins v1.6.0 and so both the dhcp
 // binary and the dhcp daemon on the node must be v1.6.0 or newer.
 func (pr *PodRequest) buildDHCPConf() ([]byte, error) {
+	// The dhcp plugin takes an option as a name or a decimal code, and has
+	// no name for classless static routes, so pass the code.
+	dhcpOptionClasslessStaticRoute := strconv.Itoa(int(dhcpv4.OptionClasslessStaticRoute.Code()))
+
 	conf := map[string]any{
 		"cniVersion": pr.CNIConf.CNIVersion,
 		"name":       pr.CNIConf.Name,
 		"type":       "ovn-k8s-cni-overlay",
 		"ipam": map[string]any{
 			"type": types.IPAMTypeDHCP,
+			// Ask the server for classless static routes (option 121). The
+			// plugin requests only the subnet mask and router by default,
+			// and a server such as dnsmasq leaves out options the client
+			// did not list, so the pod would never learn the routes. The
+			// defaults are still requested, and a reply without option 121
+			// is accepted.
+			"request": []map[string]any{{"option": dhcpOptionClasslessStaticRoute}},
 		},
 	}
 	return json.Marshal(conf)
@@ -629,9 +640,9 @@ func applyDHCPResult(netnsPath, ifName string, dhcpResult *current.Result) error
 
 // applyDHCPResultInNS does the actual interface configuration and must run
 // inside the container network namespace. The result's routes are installed
-// exactly as handed in, honoring scope (on-link option-121 routes carry
-// SCOPE_LINK), priority and table.
-
+// as handed in, honoring scope (on-link option-121 routes carry SCOPE_LINK),
+// priority and table. Only their order changes, see dhcpRoutesOnLinkFirst.
+//
 // The per-IP Gateway field is not turned into a default route,
 // because the dhcp daemon has already translated
 // the server's routing options (routers, option-121 static routes) into the
@@ -658,7 +669,7 @@ func applyDHCPResultInNS(ifName string, dhcpResult *current.Result) error {
 
 	// Route failures are fatal: a pod missing its DHCP-advertised routes
 	// must not report a successful ADD. Only EEXIST is tolerated for idempotency.
-	for _, route := range dhcpResult.Routes {
+	for _, route := range dhcpRoutesOnLinkFirst(dhcpResult.Routes) {
 		nlRoute := netlink.Route{
 			LinkIndex: link.Attrs().Index,
 			Dst:       &route.Dst,
@@ -671,7 +682,16 @@ func applyDHCPResultInNS(ifName string, dhcpResult *current.Result) error {
 		if route.Scope != nil {
 			nlRoute.Scope = netlink.Scope(*route.Scope)
 		}
-		if err := util.GetNetLinkOps().RouteAdd(&nlRoute); err != nil && !os.IsExist(err) {
+		if err := util.GetNetLinkOps().RouteAdd(&nlRoute); os.IsExist(err) {
+			// The kernel already holds a route to this destination with the
+			// same metric and keeps that one. It is either this route from
+			// an earlier ADD, or one through another interface of the pod
+			// (for example two attachments whose servers advertise the same
+			// prefix), in which case traffic keeps using that interface.
+			klog.Infof("DHCP: route dst=%s gw=%s not added on %s: a route to this destination already exists",
+				route.Dst.String(), route.GW, ifName)
+			continue
+		} else if err != nil {
 			return fmt.Errorf("failed to add route dst=%s gw=%s scope=%d on %s: %v",
 				route.Dst.String(), route.GW, nlRoute.Scope, ifName, err)
 		}
@@ -679,6 +699,27 @@ func applyDHCPResultInNS(ifName string, dhcpResult *current.Result) error {
 	}
 
 	return nil
+}
+
+// dhcpRoutesOnLinkFirst returns routes with the on-link ones (no gateway)
+// ahead of the ones through a gateway, each group in its original order.
+//
+// The kernel rejects a route whose gateway it cannot reach yet, and option
+// 121 has no ordering rule. A server whose gateway is outside the leased
+// subnet sends an on-link route to that gateway plus routes through it, for
+// example 192.0.2.1/32 on-link and 10.0.0.0/8 via 192.0.2.1, in either
+// order. Installing the on-link routes first makes both orders work.
+func dhcpRoutesOnLinkFirst(routes []*cnitypes.Route) []*cnitypes.Route {
+	ordered := make([]*cnitypes.Route, 0, len(routes))
+	var viaGateway []*cnitypes.Route
+	for _, route := range routes {
+		if route.GW == nil || route.GW.IsUnspecified() {
+			ordered = append(ordered, route)
+		} else {
+			viaGateway = append(viaGateway, route)
+		}
+	}
+	return append(ordered, viaGateway...)
 }
 
 const (
@@ -1048,6 +1089,12 @@ func newDHCPClient(link netlink.Link, opts ...nclient4.ClientOpt) (*nclient4.Cli
 // this lease and the guest's later requests identically, and the guest
 // renews this very lease instead of being allocated a different IP.
 // Additional DHCP options for the exchange may be passed via extraOpts.
+//
+// Classless static routes (option 121) are requested like on the delegated
+// plugin path, see buildDHCPConf. The routes are only reported in the CNI
+// result, never installed: the guest's own DHCP client installs what it
+// requests. Asking for them here keeps the reported routes in line with what
+// a guest that requests option 121 ends up with.
 func acquireDHCPLease(ctx context.Context, link netlink.Link,
 	extraOpts ...dhcpv4.Modifier) (*current.Result, *nclient4.Lease, error) {
 	ifName, hwAddr := link.Attrs().Name, link.Attrs().HardwareAddr
@@ -1062,6 +1109,17 @@ func acquireDHCPLease(ctx context.Context, link netlink.Link,
 
 	opts := append([]dhcpv4.Modifier{
 		dhcpv4.WithOption(dhcpv4.OptClientIdentifier(dhcpClientID(hwAddr))),
+		// This replaces the client library's default request list, which
+		// has the same options without option 121. RFC 3442 requires
+		// option 121 to be listed before the router option, and adding it
+		// to the default list would put it last.
+		dhcpv4.WithOption(dhcpv4.OptParameterRequestList(
+			dhcpv4.OptionSubnetMask,
+			dhcpv4.OptionClasslessStaticRoute,
+			dhcpv4.OptionRouter,
+			dhcpv4.OptionDomainName,
+			dhcpv4.OptionDomainNameServer,
+		)),
 	}, extraOpts...)
 	lease, err := client.Request(ctx, opts...)
 	if err != nil {

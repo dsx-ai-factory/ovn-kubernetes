@@ -71,7 +71,13 @@ var _ = Describe("Localnet DHCP IPAM", feature.DHCPIPAM, func() {
 			dhcpServerIP = "172.31.100.1"
 			dhcpRange    = "172.31.100.10,172.31.100.100,255.255.255.0,12h"
 			dhcpSubnet   = "172.31.100.0/24"
-			dhcpUserData = `#cloud-config
+			// dhcpStaticRoute is advertised by the server as a classless
+			// static route (option 121) through dhcpServerIP.
+			dhcpStaticRoute = "198.51.100.0/24"
+			// dhcpNoRoutesMAC identifies the one client the server sends no
+			// option 121 to.
+			dhcpNoRoutesMAC = "02:00:00:00:01:21"
+			dhcpUserData    = `#cloud-config
 password: fedora
 chpasswd: { expire: False }
 `
@@ -91,6 +97,13 @@ ethernets:
 		// runDHCPServer starts a dnsmasq container on the underlay network,
 		// serving leases from dhcpRange with dhcpServerIP as the server
 		// address. The provider context deletes the container on cleanup.
+		// The server advertises dhcpStaticRoute as a classless static route,
+		// which dnsmasq sends only to clients that request option 121. A
+		// client that gets option 121 ignores the router option, so the
+		// default route is listed there too, to leave the VM guests with the
+		// default route they had before. The client with dhcpNoRoutesMAC is
+		// tagged and left out, so one server covers both a reply with option
+		// 121 and a reply without it.
 		runDHCPServer := func(namespace string, network infraapi.Network) error {
 			_, err := providerCtx.CreateExternalContainer(infraapi.ExternalContainer{
 				Name:       namespace + "-dhcp-server",
@@ -98,8 +111,10 @@ ethernets:
 				Network:    network,
 				Entrypoint: "sh",
 				CmdArgs: []string{"-c", fmt.Sprintf(
-					"ip addr add %s/24 dev eth0 && exec dnsmasq --no-daemon --interface=eth0 --dhcp-range=%s --log-dhcp",
-					dhcpServerIP, dhcpRange)},
+					"ip addr add %[1]s/24 dev eth0 && exec dnsmasq --no-daemon --interface=eth0 --dhcp-range=%[2]s "+
+						"--dhcp-mac=set:noroutes,%[4]s "+
+						"--dhcp-option=tag:!noroutes,option:classless-static-route,%[3]s,%[1]s,0.0.0.0/0,%[1]s --log-dhcp",
+					dhcpServerIP, dhcpRange, dhcpStaticRoute, dhcpNoRoutesMAC)},
 			})
 			return err
 		}
@@ -378,6 +393,34 @@ spec:
 				Should(ContainSubstring("MARKED"), "expected DSCP-marked packets at the server VM")
 		})
 
+		// createDHCPPod creates a regular pod attached to the DHCP network on
+		// net1 and waits for it to run. A non-empty mac is requested for the
+		// attachment.
+		createDHCPPod := func(name, mac string) *corev1.Pod {
+			GinkgoHelper()
+			attachment := map[string]string{"name": cudn.Name, "namespace": namespace, "interface": "net1"}
+			if mac != "" {
+				attachment["mac"] = mac
+			}
+			networks, err := json.Marshal([]map[string]string{attachment})
+			Expect(err).NotTo(HaveOccurred(), "must build the networks annotation of pod %s", name)
+			podSpec := composeAgnhostPod(name, namespace, "", "pause")
+			podSpec.Annotations = map[string]string{"k8s.v1.cni.cncf.io/networks": string(networks)}
+			return e2epod.NewPodClient(fr).CreateSync(context.Background(), podSpec)
+		}
+
+		// podNet1Routes returns the IPv4 routes on the pod's DHCP interface.
+		// The exec has its own deadline, as a polling timeout cannot
+		// interrupt a kubectl exec that hangs.
+		podNet1Routes := func(g Gomega, podName string) string {
+			GinkgoHelper()
+			routes, err := e2ekubectl.NewKubectlCommand(namespace, "exec", podName, "--",
+				"ip", "-4", "route", "show", "dev", "net1").
+				WithTimeout(time.After(30 * time.Second)).Exec()
+			g.Expect(err).NotTo(HaveOccurred(), "must read the net1 routes of pod %s", podName)
+			return routes
+		}
+
 		// Not a VM test: regular pods on a DHCP network delegate lease
 		// handling to the dhcp CNI plugin daemon (VMs above use the one-shot
 		// exchange). It lives in this Context to reuse the DHCP CUDN,
@@ -385,17 +428,8 @@ spec:
 		It("assigns a regular pod its address via the delegated dhcp IPAM plugin", func() {
 			startDHCPDaemons()
 
-			createDHCPPod := func(name string) *corev1.Pod {
-				podSpec := composeAgnhostPod(name, namespace, "", "pause")
-				podSpec.Annotations = map[string]string{
-					"k8s.v1.cni.cncf.io/networks": fmt.Sprintf(
-						`[{"name":%q,"namespace":%q,"interface":"net1"}]`, cudn.Name, namespace),
-				}
-				return e2epod.NewPodClient(fr).CreateSync(context.Background(), podSpec)
-			}
-
 			By("creating a pod attached to the DHCP network")
-			pod := createDHCPPod("dhcp-pod")
+			pod := createDHCPPod("dhcp-pod", "")
 
 			By("the delegated plugin's lease is reported in the pod-networks annotation")
 			leased := podDHCPAnnotationEntry(pod.Name)
@@ -418,10 +452,38 @@ spec:
 				g.Expect(false).To(BeTrue(), "no network-status entry for net1")
 			}).WithTimeout(time.Minute).WithPolling(2 * time.Second).Should(Succeed())
 
+			By("the route the server advertised in option 121 is installed in the pod")
+			Eventually(func(g Gomega) {
+				routes := podNet1Routes(g, pod.Name)
+				g.Expect(routes).To(ContainSubstring(dhcpStaticRoute+" via "+dhcpServerIP),
+					"net1 must carry the DHCP-advertised route, got:\n%s", routes)
+				g.Expect(routes).NotTo(ContainSubstring("default"),
+					"the DHCP default route must be dropped: the primary network owns it")
+			}).WithTimeout(time.Minute).WithPolling(2 * time.Second).Should(Succeed())
+
 			By("a recreated pod obtains a lease again (DEL released the old one, fresh exchange)")
 			Expect(fr.ClientSet.CoreV1().Pods(namespace).Delete(context.Background(), pod.Name, metav1.DeleteOptions{})).To(Succeed())
-			pod2 := createDHCPPod("dhcp-pod-2")
+			pod2 := createDHCPPod("dhcp-pod-2", "")
 			podDHCPAnnotationEntry(pod2.Name)
+		})
+
+		It("accepts a DHCP reply without option 121 and installs no advertised route", func() {
+			startDHCPDaemons()
+
+			By("creating a pod whose MAC the server sends no option 121 to")
+			pod := createDHCPPod("dhcp-pod-no-routes", dhcpNoRoutesMAC)
+
+			By("the pod still gets its lease")
+			podDHCPAnnotationEntry(pod.Name)
+
+			By("no DHCP-advertised or default route is installed on the pod interface")
+			routes := podNet1Routes(Default, pod.Name)
+			Expect(routes).To(ContainSubstring(dhcpSubnet),
+				"net1 must carry the leased subnet's own route, got:\n%s", routes)
+			Expect(routes).NotTo(ContainSubstring(dhcpStaticRoute),
+				"the server sent no option 121 to this pod, got:\n%s", routes)
+			Expect(routes).NotTo(ContainSubstring("default"),
+				"the DHCP default route must be dropped: the primary network owns it")
 		})
 	})
 })
