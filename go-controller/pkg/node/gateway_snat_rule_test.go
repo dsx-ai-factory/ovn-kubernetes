@@ -20,7 +20,7 @@ func TestGetCustomGwSnatRules(t *testing.T) {
 		namedRules  = "203.0.113.30=192.0.2.0/24;2001:db8::30=2001:db8:1::/64"
 		staticRules = "203.0.113.40=192.0.2.128/25"
 		legacyKey   = "custom-gwsnat-rules"
-		namedKey    = "custom-gwsnat-rules-dpf-dpu0"
+		namedKey    = "custom-gwsnat-rules-dpu0-dpf"
 	)
 	for _, tc := range []struct {
 		name        string
@@ -36,15 +36,15 @@ func TestGetCustomGwSnatRules(t *testing.T) {
 			name: "unnamed missing key still clears rules", externalIDs: map[string]string{namedKey: namedRules},
 		},
 		{
-			name: "named ignores peer and preserves explicit rules", chassis: "dpf-dpu0",
+			name: "named ignores peer and preserves explicit rules", chassis: "dpu0-dpf",
 			externalIDs: map[string]string{legacyKey: legacyRules}, want: staticRules,
 		},
 		{
-			name: "named reads its IPv4 and IPv6 rules", chassis: "dpf-dpu0",
+			name: "named reads its IPv4 and IPv6 rules", chassis: "dpu0-dpf",
 			externalIDs: map[string]string{legacyKey: legacyRules, namedKey: namedRules}, want: namedRules,
 		},
 		{
-			name: "named empty value clears rules", chassis: "dpf-dpu0",
+			name: "named empty value clears rules", chassis: "dpu0-dpf",
 			externalIDs: map[string]string{legacyKey: legacyRules, namedKey: ""},
 		},
 		{

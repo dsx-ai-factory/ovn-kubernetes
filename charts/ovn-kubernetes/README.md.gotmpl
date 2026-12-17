@@ -176,7 +176,7 @@ ovnkube-single-node-zone:
 
 `ovnInstanceID` must be empty for the default instance or a DNS label of at
 most eight characters. Use lowercase letters, digits and internal hyphens.
-A named instance uses `<instance-id>-<node-name>` as its chassis name and
+A named instance uses `<node-name>-<instance-id>` as its chassis name and
 `br-int-<instance-id>` as its integration bridge.
 Set `ctZoneRange` whenever `ovnInstanceID` is set. An unnamed instance may
 omit it when it has OVS to itself.

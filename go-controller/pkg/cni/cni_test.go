@@ -524,7 +524,7 @@ var _ = Describe("checkBridgeMapping", func() {
 	DescribeTable("when the chassis is named", func(ids map[string]string, wantMapping bool) {
 		previous := config.Default.OvnChassisName
 		DeferCleanup(func() { config.Default.OvnChassisName = previous })
-		config.Default.OvnChassisName = "blue-node"
+		config.Default.OvnChassisName = "node-blue"
 		ovsClient, cleanup, err := newOVSClientWithExternalIDs(ids)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(cleanup.Cleanup)
@@ -537,14 +537,14 @@ var _ = Describe("checkBridgeMapping", func() {
 		}
 	},
 		Entry("uses its chassis mapping", map[string]string{
-			"ovn-bridge-mappings-blue-node": "test-network:br-blue",
+			"ovn-bridge-mappings-node-blue": "test-network:br-blue",
 			"ovn-bridge-mappings":           "other:br-ex",
 		}, true),
 		Entry("rejects a legacy-only mapping", map[string]string{
 			"ovn-bridge-mappings": "test-network:br-ex",
 		}, false),
 		Entry("honors an explicitly empty chassis mapping", map[string]string{
-			"ovn-bridge-mappings-blue-node": "",
+			"ovn-bridge-mappings-node-blue": "",
 			"ovn-bridge-mappings":           "test-network:br-ex",
 		}, false),
 	)

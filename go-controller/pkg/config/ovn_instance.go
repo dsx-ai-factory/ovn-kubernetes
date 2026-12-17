@@ -26,13 +26,6 @@ func validateOVNInstanceConfig(cfg DefaultConfig) error {
 		if len(id) > maxInstanceIDLength || len(validation.IsDNS1123Label(id)) != 0 {
 			return fmt.Errorf("invalid instance-id %q: expected a DNS label of at most %d characters", id, maxInstanceIDLength)
 		}
-		// Without a chassis name, OvnExternalIDKey would write the default instance's keys.
-		if cfg.OvnChassisName == "" {
-			return fmt.Errorf("ovn-chassis-name is required when instance-id is set")
-		}
-	} else if cfg.OvnChassisName != "" {
-		// A chassis without an ID would share the default instance's integration bridge.
-		return fmt.Errorf("instance-id is required when ovn-chassis-name is set")
 	}
 	if cfg.CTZoneRange != "" {
 		return ValidateCTZoneRange(cfg.CTZoneRange, cfg.ConntrackZone)

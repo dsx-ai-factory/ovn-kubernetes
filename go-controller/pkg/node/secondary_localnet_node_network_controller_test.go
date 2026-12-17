@@ -89,22 +89,22 @@ func TestNamedLocalnetProvisioningMetadata(t *testing.T) {
 	for _, bridge := range []string{"", "br-dpf-blue"} {
 		t.Run("scoped bridge="+bridge, func(t *testing.T) {
 			nc, fexec := setupLocalnetLifecycleTest(t, types.NodeModeFull)
-			config.Default.OvnChassisName = "dpf-dpu0"
+			config.Default.OvnChassisName = "dpu0-dpf"
 			output := ""
 			if bridge != "" {
 				output = "blue:" + bridge
 			}
 			fexec.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd:    "ovs-vsctl --timeout=15 --if-exists get Open_vSwitch . external_ids:ngn-localnet-bridge-mappings-dpf-dpu0",
+				Cmd:    "ovs-vsctl --timeout=15 --if-exists get Open_vSwitch . external_ids:ngn-localnet-bridge-mappings-dpu0-dpf",
 				Output: output,
 			})
 			if bridge != "" {
 				fexec.AddFakeCmd(&ovntest.ExpectedCmd{Cmd: "ovs-vsctl --timeout=15 br-exists " + bridge})
 				fexec.AddFakeCmd(&ovntest.ExpectedCmd{
-					Cmd: "ovs-vsctl --timeout=15 --if-exists get Open_vSwitch . external_ids:ovn-bridge-mappings-dpf-dpu0",
+					Cmd: "ovs-vsctl --timeout=15 --if-exists get Open_vSwitch . external_ids:ovn-bridge-mappings-dpu0-dpf",
 				})
 				fexec.AddFakeCmd(&ovntest.ExpectedCmd{
-					Cmd: "ovs-vsctl --timeout=15 set Open_vSwitch . external_ids:ovn-bridge-mappings-dpf-dpu0=blue_br-localnet:" + bridge,
+					Cmd: "ovs-vsctl --timeout=15 set Open_vSwitch . external_ids:ovn-bridge-mappings-dpu0-dpf=blue_br-localnet:" + bridge,
 				})
 			}
 			if err := nc.Start(context.Background()); err != nil {
@@ -223,10 +223,10 @@ func TestNamedLocalnetCleanupPreservesPeerMappings(t *testing.T) {
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				nc, fexec := setupLocalnetLifecycleTest(t, mode)
-				config.Default.OvnChassisName = "dpf-dpu0"
+				config.Default.OvnChassisName = "dpu0-dpf"
 				nc.bridgeName = "br-blue"
-				const readCmd = "ovs-vsctl --timeout=15 --if-exists get Open_vSwitch . external_ids:ovn-bridge-mappings-dpf-dpu0"
-				writeCmd := "ovs-vsctl --timeout=15 set Open_vSwitch . external_ids:ovn-bridge-mappings-dpf-dpu0=" + tc.value
+				const readCmd = "ovs-vsctl --timeout=15 --if-exists get Open_vSwitch . external_ids:ovn-bridge-mappings-dpu0-dpf"
+				writeCmd := "ovs-vsctl --timeout=15 set Open_vSwitch . external_ids:ovn-bridge-mappings-dpu0-dpf=" + tc.value
 				// Strict expectations reject any read or mutation of the peer's
 				// global key, including on retry and repeated cleanup.
 				fexec.AddFakeCmd(&ovntest.ExpectedCmd{Cmd: readCmd, Output: tc.mappings})

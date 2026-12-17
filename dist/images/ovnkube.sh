@@ -132,8 +132,9 @@ cmd=${1:-""}
 
 bracketify() { case "$1" in *:*) echo "[$1]" ;; *) echo "$1" ;; esac; }
 
-sanitize_ovn_node_name() {
-  printf '%s\n' "$1" | sed -E 's/[^A-Za-z0-9_.-]+/-/g; s/^-+//; s/-+$//'
+# DPU mode can refresh K8S_NODE after the initial OVS lookup.
+ovn_chassis_name() {
+  echo "${K8S_NODE}-${ovn_instance_id}"
 }
 
 validate_ovn_instance_config() {
@@ -161,8 +162,8 @@ validate_ovn_instance_config() {
 
 external_id_key() {
   local key="$1"
-  if [[ -n "${ovn_chassis_name}" ]]; then
-    echo "${key}-${ovn_chassis_name}"
+  if [[ -n "${ovn_instance_id}" ]]; then
+    echo "${key}-$(ovn_chassis_name)"
   else
     echo "${key}"
   fi
@@ -254,7 +255,6 @@ ovn_northd_opts=${OVN_NORTHD_OPTS:-""}
 # ovn-controller
 ovn_controller_opts=${OVN_CONTROLLER_OPTS:-""}
 ovn_instance_id=${OVN_INSTANCE_ID:-""}
-ovn_chassis_name=""
 ovn_datapath_type=${OVN_DATAPATH_TYPE:-""}
 ovn_ct_zone_range=${OVN_CT_ZONE_RANGE:-""}
 
@@ -532,8 +532,8 @@ if [[ ${ovnkube_node_mode} != "dpu-host" &&
 fi
 
 if [[ -n "${ovn_instance_id}" ]]; then
-  ovn_chassis_name="${ovn_instance_id}-$(sanitize_ovn_node_name "${K8S_NODE:-${ovn_pod_host}}")"
-  ovn_controller_opts="--ovn-controller-system-id=${ovn_chassis_name} ${ovn_controller_opts}"
+  K8S_NODE=${K8S_NODE:-${ovn_pod_host}}
+  ovn_controller_opts="--ovn-controller-system-id=$(ovn_chassis_name) ${ovn_controller_opts}"
 fi
 
 # OVNKUBE_SECURE_MGMT_PORT - enable secure management port
@@ -655,7 +655,6 @@ ovn_instance_opts+=" --nb-db-location=${OVN_DBDIR}/ovnnb_db.db"
 ovn_instance_opts+=" --sb-db-location=${OVN_DBDIR}/ovnsb_db.db"
 if [[ -n "${ovn_instance_id}" ]]; then
   ovn_instance_opts+=" --instance-id=${ovn_instance_id}"
-  ovn_instance_opts+=" --ovn-chassis-name=${ovn_chassis_name}"
   ovn_instance_opts+=" --nb-run-dir=${OVN_RUNDIR}/ --sb-run-dir=${OVN_RUNDIR}/"
   if [[ ${ovnkube_node_mode} == "full" ]]; then
     ovn_instance_opts+=" --cnilogfile=${ovnkubelogdir}/ovn-k8s-cni-overlay.log"
@@ -2858,7 +2857,7 @@ ovn-controller() {
       exit 1
     fi
   fi
-  if [[ -n "${ovn_chassis_name}" ]]; then
+  if [[ -n "${ovn_instance_id}" ]]; then
     # An absent key inherits the global bridge mappings. Preserve any mappings
     # already configured for this chassis by adding the key only if missing.
     local mappings_key

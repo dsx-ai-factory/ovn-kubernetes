@@ -5,6 +5,7 @@
 package config
 
 import (
+	"cmp"
 	"encoding/base64"
 	"flag"
 	"fmt"
@@ -130,7 +131,6 @@ var (
 		Transport:                     "",
 		KataDanConfDir:                "", // disable by default
 		InstanceID:                    "",
-		OvnChassisName:                "",
 		CTZoneRange:                   "",
 	}
 
@@ -430,9 +430,9 @@ type DefaultConfig struct {
 
 	// InstanceID identifies an OVN instance on this node. Empty selects the default instance.
 	InstanceID string
-	// OvnChassisName is the local chassis name used for chassis-scoped OVN
-	// external IDs and the ovn-controller system ID.
-	OvnChassisName string `gcfg:"ovn-chassis-name"`
+	// OvnChassisName is derived from the node name and InstanceID.
+	// An empty value selects the default instance's OVS system-id.
+	OvnChassisName string
 	// CTZoneRange is the optional decimal min-max conntrack-zone range (1-65535) for this chassis.
 	CTZoneRange string `gcfg:"ct-zone-range"`
 
@@ -1395,19 +1395,13 @@ var CommonFlags = []cli.Flag{
 	},
 	&cli.StringFlag{
 		Name:        "instance-id",
-		Usage:       "OVN instance ID (DNS label of at most 8 characters, empty for the default instance). Requires ovn-chassis-name when set",
+		Usage:       "OVN instance ID (DNS label of at most 8 characters, empty for the default instance)",
 		Destination: &cliConfig.Default.InstanceID,
 		Value:       Default.InstanceID,
 	},
 	&cli.StringFlag{
-		Name:        "ovn-chassis-name",
-		Usage:       "OVN chassis name used for chassis-scoped OVS external IDs, requires instance-id",
-		Destination: &cliConfig.Default.OvnChassisName,
-		Value:       Default.OvnChassisName,
-	},
-	&cli.StringFlag{
 		Name:        "ct-zone-range",
-		Usage:       "OVN controller conntrack-zone range as decimal min-max (1 <= min <= max <= 65535); allowed without ovn-chassis-name",
+		Usage:       "OVN controller conntrack-zone range as decimal min-max (1 <= min <= max <= 65535)",
 		Destination: &cliConfig.Default.CTZoneRange,
 		Value:       Default.CTZoneRange,
 	},
@@ -3078,7 +3072,7 @@ func buildOvsPathsConfig(cli, file *config) error {
 	return nil
 }
 
-func buildDefaultConfig(cli, file *config) error {
+func buildDefaultConfig(ctx *cli.Context, cli, file *config) error {
 	if err := overrideFields(&Default, &file.Default, &savedDefault); err != nil {
 		return err
 	}
@@ -3100,6 +3094,13 @@ func buildDefaultConfig(cli, file *config) error {
 	Default.InstanceID = cli.Default.InstanceID
 	if err := validateOVNInstanceConfig(Default); err != nil {
 		return err
+	}
+	if Default.InstanceID != "" {
+		nodeName := cmp.Or(ctx.String("init-node"), ctx.String("init-ovnkube-controller"), ctx.String("cleanup-node"))
+		if nodeName == "" {
+			return fmt.Errorf("instance-id requires a node name to derive the OVN chassis name")
+		}
+		Default.OvnChassisName = nodeName + "-" + Default.InstanceID
 	}
 
 	return nil
@@ -3338,7 +3339,7 @@ func initConfigWithPath(ctx *cli.Context, exec kexec.Interface, saPath string, d
 		})
 	}
 
-	if err = buildDefaultConfig(&cliConfig, &cfg); err != nil {
+	if err = buildDefaultConfig(ctx, &cliConfig, &cfg); err != nil {
 		return "", err
 	}
 

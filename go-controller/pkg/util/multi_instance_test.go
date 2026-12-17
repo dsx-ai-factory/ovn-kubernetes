@@ -23,10 +23,10 @@ func TestMultiInstanceNames(t *testing.T) {
 		id, chassis, bridge, remoteKey string
 	}{
 		{"", "", "br-int", "ovn-remote"},
-		{"dpu", "dpu-node-a", "br-int-dpu", "ovn-remote-dpu-node-a"},
-		{"int", "int-node-a", "br-int-int", "ovn-remote-int-node-a"},
-		{"ext", "ext-node-a", "br-int-ext", "ovn-remote-ext-node-a"},
-		{"a-234567", "a-234567-node-a", "br-int-a-234567", "ovn-remote-a-234567-node-a"},
+		{"dpu", "node-a-dpu", "br-int-dpu", "ovn-remote-node-a-dpu"},
+		{"int", "node-a-int", "br-int-int", "ovn-remote-node-a-int"},
+		{"ext", "node-a-ext", "br-int-ext", "ovn-remote-node-a-ext"},
+		{"a-234567", "node-a-a-234567", "br-int-a-234567", "ovn-remote-node-a-a-234567"},
 	} {
 		t.Run(tc.bridge, func(t *testing.T) {
 			config.Default.InstanceID = tc.id

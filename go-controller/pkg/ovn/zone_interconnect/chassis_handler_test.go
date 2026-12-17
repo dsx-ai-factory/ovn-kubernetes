@@ -46,8 +46,9 @@ func TestReadLocalChassisID(t *testing.T) {
 	if err := os.Symlink(strings.TrimPrefix(ovsClient.CurrentEndpoint(), "unix:"), filepath.Join(runDir, "db.sock")); err != nil {
 		t.Fatalf("link the test OVS socket: %v", err)
 	}
-	oldRunDir := config.OvsPaths.RunDir
-	t.Cleanup(func() { config.OvsPaths.RunDir = oldRunDir })
+	oldRunDir, oldChassis := config.OvsPaths.RunDir, config.Default.OvnChassisName
+	t.Cleanup(func() { config.OvsPaths.RunDir, config.Default.OvnChassisName = oldRunDir, oldChassis })
+	config.Default.OvnChassisName = ""
 	config.OvsPaths.RunDir = runDir
 
 	id, err := readLocalChassisID()
@@ -56,6 +57,12 @@ func TestReadLocalChassisID(t *testing.T) {
 	}
 	if id != systemID {
 		t.Fatalf("got local OVS system ID %q, want %q", id, systemID)
+	}
+
+	config.Default.OvnChassisName = "node-blue"
+	id, err = readLocalChassisID()
+	if err != nil || id != "node-blue" {
+		t.Fatalf("expected the named chassis despite shared system-id %q, got %q, %v", systemID, id, err)
 	}
 }
 
