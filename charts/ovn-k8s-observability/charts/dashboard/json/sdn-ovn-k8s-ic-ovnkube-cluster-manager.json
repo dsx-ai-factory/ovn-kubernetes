@@ -262,7 +262,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "sum by (pod) (container_memory_working_set_bytes{`}}{{ .Values.global.clusterLabel }}{{`=\"$cluster\", namespace=\"ovn-kubernetes\", pod=~\"$pod\",container=\"ovnkube-cluster-manager\"}) / 1024^3",
+          "expr": "sum by (pod) (container_memory_working_set_bytes{`}}{{ .Values.global.clusterLabel }}{{`=\"$cluster\", namespace=\"ovn-kubernetes\", pod=~\"$pod\",container=\"ovnkube-cluster-manager\"})",
           "legendFormat": "{{pod}}",
           "refId": "A"
         }
@@ -295,7 +295,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "decgbytes",
+          "unit": "bytes",
           "custom": {
             "drawStyle": "line",
             "thresholdsStyle": {

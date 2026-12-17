@@ -362,7 +362,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "sum by (pod) (container_memory_working_set_bytes{`}}{{ .Values.global.clusterLabel }}{{`=\"$cluster\", namespace=\"ovn-kubernetes\", pod=~\"$pod\",container=\"nb-ovsdb\"}) / 1024^3\nand\ntopk($topk, sum by (pod) (avg_over_time(container_memory_working_set_bytes{`}}{{ .Values.global.clusterLabel }}{{`=\"$cluster\", namespace=\"ovn-kubernetes\", pod=~\"$pod\",container=\"nb-ovsdb\"}[$__range] @ end())) / 1024^3)",
+          "expr": "sum by (pod) (container_memory_working_set_bytes{`}}{{ .Values.global.clusterLabel }}{{`=\"$cluster\", namespace=\"ovn-kubernetes\", pod=~\"$pod\",container=\"nb-ovsdb\"})\nand\ntopk($topk, sum by (pod) (avg_over_time(container_memory_working_set_bytes{`}}{{ .Values.global.clusterLabel }}{{`=\"$cluster\", namespace=\"ovn-kubernetes\", pod=~\"$pod\",container=\"nb-ovsdb\"}[$__range] @ end())))",
           "legendFormat": "{{pod}}",
           "refId": "A"
         }
@@ -395,7 +395,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "decgbytes",
+          "unit": "bytes",
           "custom": {
             "drawStyle": "line",
             "thresholdsStyle": {
@@ -603,8 +603,8 @@
           "refId": "A"
         }
       ],
-      "title": "JSON RPC Request Rate (Top K)",
-      "description": "How many JSON RPC requests were actually received in OVSDB server.",
+      "title": "Unixctl Control Request Rate (Top K)",
+      "description": "Rate of management/control requests received by ovsdb-server on the unixctl control socket (.ctl, e.g. ovn-appctl). Does not include OVSDB client database transactions.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",
@@ -633,8 +633,8 @@
           "refId": "A"
         }
       ],
-      "title": "JSON RPC Reply Rate (Top K)",
-      "description": "How many of received JSON RPC requests OVSDB server actually replied to.",
+      "title": "Unixctl Control Reply Rate (Top K)",
+      "description": "Rate of management/control replies sent by ovsdb-server on the unixctl control socket (.ctl, e.g. ovn-appctl). Does not include OVSDB client database transactions.",
       "transparent": false,
       "datasource": {
         "type": "prometheus",

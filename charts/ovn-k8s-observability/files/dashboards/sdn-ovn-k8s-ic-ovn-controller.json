@@ -336,7 +336,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "sum by (pod) (container_memory_working_set_bytes{cluster=\"$cluster\", namespace=\"ovn-kubernetes\", pod=~\"$pod\",container=\"ovn-controller\"}) / 1024^3\nand\ntopk($topk, sum by (pod) (avg_over_time(container_memory_working_set_bytes{cluster=\"$cluster\", namespace=\"ovn-kubernetes\", pod=~\"$pod\",container=\"ovn-controller\"}[$__range] @ end())) / 1024^3)",
+          "expr": "sum by (pod) (container_memory_working_set_bytes{cluster=\"$cluster\", namespace=\"ovn-kubernetes\", pod=~\"$pod\",container=\"ovn-controller\"})\nand\ntopk($topk, sum by (pod) (avg_over_time(container_memory_working_set_bytes{cluster=\"$cluster\", namespace=\"ovn-kubernetes\", pod=~\"$pod\",container=\"ovn-controller\"}[$__range] @ end())))",
           "legendFormat": "{{pod}}",
           "refId": "A"
         }
@@ -369,7 +369,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "decgbytes",
+          "unit": "bytes",
           "custom": {
             "drawStyle": "line",
             "thresholdsStyle": {

@@ -94,7 +94,7 @@ func (d *HostOvsDashboard) Build() (dashboard.Dashboard, error) {
 		WithRow(dashboard.NewRowBuilder("OVS DB (TOP K)").Id(3).Collapsed(true).
 			WithPanel(hostOvsDbCpuUtilizationRate(d)).
 			WithPanel(hostOvsDbMemoryUtilization(d)).
-			WithPanel(hostOvsJsonRpcDetails(d))).
+			WithPanel(hostOvsDbUnixctlRate(d))).
 
 		// Datapath Row (collapsed)
 		WithRow(dashboard.NewRowBuilder("Datapath (TOP K)").Id(4).Collapsed(true).
@@ -810,10 +810,10 @@ func hostOvsAbnormalConnections(d lib.SdnDashboard) *timeseries.PanelBuilder {
 }
 
 // OVS DB Panel functions
-func hostOvsJsonRpcDetails(d lib.SdnDashboard) *timeseries.PanelBuilder {
+func hostOvsDbUnixctlRate(d lib.SdnDashboard) *timeseries.PanelBuilder {
 	return lib.NewSdnPanelBuilder().
-		Title("JSONRPC DETAILS (TOP K)").
-		Description("The JSON RPC requests processed per second").
+		Title("UNIXCTL CONTROL REQUEST/REPLY RATE (TOP K)").
+		Description("Rate of management/control requests received (RX) and replies sent (TX) by ovsdb-server on the unixctl control socket (.ctl, e.g. ovs-appctl). Does not include OVSDB client database transactions.").
 		Datasource(d.DataSourceRef()).
 		Height(6).
 		Span(12).
@@ -1646,7 +1646,7 @@ func hostOvsFlowTableMissesUpcallSucceeded(d lib.SdnDashboard) *timeseries.Panel
 func hostOvsFlowTableMatched(d lib.SdnDashboard) *timeseries.PanelBuilder {
 	return lib.NewSdnPanelBuilder().
 		Title("Flow table matched (TOP K)").
-		Description("Rate of flow table misses and upcall succeeded.").
+		Description("Rate of flow table hits (packets matched in the flow table).").
 		Datasource(d.DataSourceRef()).
 		Height(8).
 		Span(24).
@@ -1776,7 +1776,7 @@ func hostOvsPacketsDroppedInvalidPort(d lib.SdnDashboard) *timeseries.PanelBuild
 func hostOvsPacketsDroppedNoMark(d lib.SdnDashboard) *timeseries.PanelBuilder {
 	return lib.NewSdnPanelBuilder().
 		Title("Packets Dropped - no mark (TOP K)").
-		Description("Number of packets dropped because their receiving port was invalid.\n\nThe ideal rate is 0.").
+		Description("Rate of received packets dropped because they lacked a flow mark used for port classification.\n\nThe ideal rate is 0.").
 		Datasource(d.DataSourceRef()).
 		Height(8).
 		Span(12).
@@ -1855,7 +1855,7 @@ func hostOvsConntrackEntriesUsage(d lib.SdnDashboard) *timeseries.PanelBuilder {
 func hostOvsConntrackBreakdownByProtocol(d lib.SdnDashboard) *timeseries.PanelBuilder {
 	return lib.NewSdnPanelBuilder().
 		Title("Conntrack - Breakdown By Protocol - $topConntrackNode").
-		Description("Number of tracked connections and Maximum number of connections allowed.\n\nConnections are tracked per-protocol:\n- tcp\n- udp\n- udplite\n- icmp\n- icmp6\n- igmp\n- sctp\n- dccp\n- other\n\nThis panel displays only TCP and UDP, while other protocols are hidden.").
+		Description("Number of tracked connections and maximum number of connections allowed.\n\nConnections are tracked and displayed per-protocol:\n- tcp\n- udp\n- udplite\n- icmp\n- icmp6\n- igmp\n- sctp\n- dccp\n- other").
 		Datasource(d.DataSourceRef()).
 		Height(9).
 		Span(24).

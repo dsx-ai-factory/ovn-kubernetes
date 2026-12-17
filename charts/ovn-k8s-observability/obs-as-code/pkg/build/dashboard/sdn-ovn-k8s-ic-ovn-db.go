@@ -107,10 +107,10 @@ func (d *OvnDbDashboard) Build() (dashboard.Dashboard, error) {
 		WithRow(dashboard.NewRowBuilder(fmt.Sprintf("%s Metrics", name)).Id(3)).
 		// JSON RPC Sessions
 		WithPanel(ovnDbJSONRPCSessionsPanel(d, name)).
-		// JSON RPC Request Rate
-		WithPanel(ovnDbJSONRPCRequestRatePanel(d, name)).
-		// JSON RPC Reply Rate
-		WithPanel(ovnDbJSONRPCReplyRatePanel(d, name)).
+		// Unixctl Control Request Rate
+		WithPanel(ovnDbUnixctlRequestRatePanel(d, name)).
+		// Unixctl Control Reply Rate
+		WithPanel(ovnDbUnixctlReplyRatePanel(d, name)).
 		// PSTREAM Open Rate
 		WithPanel(ovnDbPStreamOpenRatePanel(d, name)).
 		// Object Creation Rate
@@ -333,11 +333,11 @@ func ovnDbJSONRPCSessionsPanel(d lib.SdnDashboard, name string) *timeseries.Pane
 		)
 }
 
-func ovnDbJSONRPCRequestRatePanel(d lib.SdnDashboard, name string) *timeseries.PanelBuilder {
+func ovnDbUnixctlRequestRatePanel(d lib.SdnDashboard, name string) *timeseries.PanelBuilder {
 	dbNameLabelValue := getDbNameLabelValue(name)
 	return lib.NewSdnPanelBuilder().
-		Title("JSON RPC Request Rate (Top K)").
-		Description("How many JSON RPC requests were actually received in OVSDB server.").
+		Title("Unixctl Control Request Rate (Top K)").
+		Description("Rate of management/control requests received by ovsdb-server on the unixctl control socket (.ctl, e.g. ovn-appctl). Does not include OVSDB client database transactions.").
 		Datasource(d.DataSourceRef()).
 		Height(8).
 		Span(6).
@@ -350,11 +350,11 @@ func ovnDbJSONRPCRequestRatePanel(d lib.SdnDashboard, name string) *timeseries.P
 		)
 }
 
-func ovnDbJSONRPCReplyRatePanel(d lib.SdnDashboard, name string) *timeseries.PanelBuilder {
+func ovnDbUnixctlReplyRatePanel(d lib.SdnDashboard, name string) *timeseries.PanelBuilder {
 	dbNameLabelValue := getDbNameLabelValue(name)
 	return lib.NewSdnPanelBuilder().
-		Title("JSON RPC Reply Rate (Top K)").
-		Description("How many of received JSON RPC requests OVSDB server actually replied to.").
+		Title("Unixctl Control Reply Rate (Top K)").
+		Description("Rate of management/control replies sent by ovsdb-server on the unixctl control socket (.ctl, e.g. ovn-appctl). Does not include OVSDB client database transactions.").
 		Datasource(d.DataSourceRef()).
 		Height(8).
 		Span(6).
