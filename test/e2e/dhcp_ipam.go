@@ -141,7 +141,15 @@ ethernets:
 			nadKey = namespace + "/" + cudn.Name
 
 			By("setting up the localnet underlay")
-			Expect(providerCtx.SetupUnderlay(fr, infraapi.Underlay{LogicalNetworkName: networkName})).To(Succeed())
+			// GenerateCUDN sets the CUDN's physicalNetworkName to networkName, and the
+			// localnet LSP's network_name option uses it verbatim, so the bridge-mapping
+			// key must be the same name. PortName skips the physnet-named kind network
+			// lookup and attaches the standard underlay interface.
+			Expect(providerCtx.SetupUnderlay(fr, infraapi.Underlay{
+				LogicalNetworkName:  networkName,
+				PhysicalNetworkName: networkName,
+				PortName:            "eth1",
+			})).To(Succeed())
 
 			By("starting a dnsmasq DHCP server on the underlay")
 			underlayNetwork, err := infraprovider.Get().GetNetwork("underlay")
