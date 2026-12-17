@@ -159,18 +159,6 @@ validate_ovn_instance_config() {
   return 0
 }
 
-validate_ovn_db_socket_path() {
-  local LC_ALL=C
-  local socket_path="$1"
-  # Linux sockaddr_un has 108 bytes for the pathname including the terminating NUL.
-  local max_bytes=107
-  if (( ${#socket_path} > max_bytes )); then
-    printf 'OVN database socket path %s is %d bytes (maximum %d). Shorten OVN_INSTANCE_ID or the node name.\n' \
-      "$socket_path" "${#socket_path}" "$max_bytes" >&2
-    return 1
-  fi
-}
-
 external_id_key() {
   local key="$1"
   if [[ -n "${ovn_chassis_name}" ]]; then
@@ -621,48 +609,57 @@ ovnkube_enable_kata_dan=${OVNKUBE_ENABLE_KATA_DAN:-"false"}
 # Base directory of Kata Container's DAN(Directly Attachable Network) config
 kata_dan_conf_dir=/var/run/ovn-kubernetes/dans
 
-# Determine the ovn rundir.
-if [[ -f /usr/bin/ovn-appctl ]]; then
-  # ovn-appctl is present. Use new ovn run dir path.
-  OVN_RUNDIR=/var/run/ovn
-  OVNCTL_PATH=/usr/share/ovn/scripts/ovn-ctl
-  OVN_LOGDIR=/var/log/ovn
-  OVN_ETCDIR=/etc/ovn
-else
-  # ovn-appctl is not present. Use openvswitch run dir path.
-  OVN_RUNDIR=/var/run/openvswitch
-  OVNCTL_PATH=/usr/share/openvswitch/scripts/ovn-ctl
-  OVN_LOGDIR=/var/log/openvswitch
-  OVN_ETCDIR=/etc/openvswitch
-fi
-
 OVS_RUNDIR=/var/run/openvswitch
 OVS_LOGDIR=/var/log/openvswitch
+OVN_RUNDIR=/var/run/ovn
+OVN_LOGDIR=/var/log/ovn
+OVN_ETCDIR=/etc/ovn
+OVNCTL_PATH=/usr/share/ovn/scripts/ovn-ctl
+if [[ ! -f /usr/bin/ovn-appctl ]]; then
+  OVNCTL_PATH=/usr/share/openvswitch/scripts/ovn-ctl
+  # Older packages kept the default instance in the OVS directories.
+  if [[ -z "${ovn_instance_id}" ]]; then
+    OVN_RUNDIR=${OVS_RUNDIR}
+    OVN_LOGDIR=${OVS_LOGDIR}
+    OVN_ETCDIR=/etc/openvswitch
+  fi
+fi
 
-# ovn-ctl consumes OVN_DBDIR when creating and starting the local databases.
-# Keep the legacy location for the default instance and isolate named instances.
+# Both node charts mount the same host directories. Use the instance ID
+# alone so a node name change cannot select a different database.
+if [[ -n "${ovn_instance_id}" ]]; then
+  OVN_ETCDIR+="/${ovn_instance_id}"
+  OVN_RUNDIR+="/${ovn_instance_id}"
+  OVN_LOGDIR+="/${ovn_instance_id}"
+  ovnkubelogdir+="/${ovn_instance_id}"
+  # Only database servers write to /etc/ovn. The node mounts it read-only.
+  case "${cmd}" in
+    local-nb-ovsdb|local-sb-ovsdb)
+      mkdir -p "${OVN_ETCDIR}" "${OVN_RUNDIR}" "${OVN_LOGDIR}" || exit 1
+      ;;
+    run-ovn-northd|ovn-controller)
+      mkdir -p "${OVN_RUNDIR}" "${OVN_LOGDIR}" || exit 1
+      ;;
+    ovnkube-controller*|ovn-node|ovn-cluster-manager)
+      mkdir -p "${OVN_RUNDIR}" "${ovnkubelogdir}" || exit 1
+      ;;
+  esac
+fi
+
+# ovn-ctl and ovnkube must open the same local database files.
 OVN_DBDIR="${OVN_ETCDIR}"
-if [[ -n "${ovn_chassis_name}" ]]; then
-  OVN_DBDIR="${OVN_DBDIR}/${ovn_chassis_name}"
-fi
-
-if [[ -n "${ovn_chassis_name}" ]]; then
-  OVN_RUNDIR="${OVN_RUNDIR}/${ovn_chassis_name}"
-  # The Go client dials these paths directly. The NB and SB socket names are the same length.
-  validate_ovn_db_socket_path "${OVN_RUNDIR}/ovnnb_db.sock" || exit 1
-  OVN_LOGDIR="${OVN_LOGDIR}/${ovn_chassis_name}"
-  ovnkubelogdir="${ovnkubelogdir}/${ovn_chassis_name}"
-  mkdir -p "${OVN_RUNDIR}" "${OVN_LOGDIR}"
-fi
 export OVN_RUNDIR OVN_LOGDIR OVN_ETCDIR OVN_DBDIR OVS_RUNDIR OVS_LOGDIR
 
 ovn_instance_opts="--conntrack-zone=${ovn_conntrack_zone}"
 ovn_instance_opts+=" --nb-db-location=${OVN_DBDIR}/ovnnb_db.db"
 ovn_instance_opts+=" --sb-db-location=${OVN_DBDIR}/ovnsb_db.db"
-if [[ -n "${ovn_chassis_name}" ]]; then
+if [[ -n "${ovn_instance_id}" ]]; then
   ovn_instance_opts+=" --instance-id=${ovn_instance_id}"
   ovn_instance_opts+=" --ovn-chassis-name=${ovn_chassis_name}"
   ovn_instance_opts+=" --nb-run-dir=${OVN_RUNDIR}/ --sb-run-dir=${OVN_RUNDIR}/"
+  if [[ ${ovnkube_node_mode} == "full" ]]; then
+    ovn_instance_opts+=" --cnilogfile=${ovnkubelogdir}/ovn-k8s-cni-overlay.log"
+  fi
 fi
 if [[ -n "${ovn_ct_zone_range}" ]]; then
   ovn_instance_opts+=" --ct-zone-range=${ovn_ct_zone_range}"
@@ -672,14 +669,14 @@ fi
 
 setup_ovs_permissions() {
   if [ ${ovs_user_id:-XX} != "XX" ]; then
-    chown -R ${ovs_user_id} /etc/openvswitch
-    chown -R ${ovs_user_id} ${OVS_RUNDIR}
-    chown -R ${ovs_user_id} ${OVS_LOGDIR}
+    if [[ "${cmd}" == "ovs-server" || -z "${ovn_instance_id}" ]]; then
+      chown -R "${ovs_user_id}" /etc/openvswitch "${OVS_RUNDIR}" "${OVS_LOGDIR}"
+    fi
+    if [[ "${cmd}" == "ovs-server" && -n "${ovn_instance_id}" ]]; then
+      return 0
+    fi
     mkdir -p "${OVN_DBDIR}" 2>/dev/null || true
-    chown -R ${ovs_user_id} "${OVN_ETCDIR}"
-    chown -R ${ovs_user_id} "${OVN_DBDIR}"
-    chown -R ${ovs_user_id} ${OVN_RUNDIR}
-    chown -R ${ovs_user_id} ${OVN_LOGDIR}
+    chown -R "${ovs_user_id}" "${OVN_DBDIR}" "${OVN_RUNDIR}" "${OVN_LOGDIR}"
   fi
 }
 
@@ -1044,6 +1041,8 @@ display_env() {
   echo OVN_CT_ZONE_RANGE ${ovn_ct_zone_range}
   echo OVN_RUNDIR ${OVN_RUNDIR}
   echo OVN_DBDIR ${OVN_DBDIR}
+  echo OVN_LOGDIR ${OVN_LOGDIR}
+  echo OVNKUBE_LOGDIR ${ovnkubelogdir}
   echo OVN_LOGLEVEL_CONTROLLER ${ovn_loglevel_controller}
   echo OVN_GATEWAY_MODE ${ovn_gateway_mode}
   echo OVN_GATEWAY_OPTS ${ovn_gateway_opts}
@@ -1267,7 +1266,7 @@ local-sb-ovsdb() {
 
 # v1.4.0 - Runs northd.
 run-ovn-northd() {
-  trap 'ovn-appctl -t ovn-northd exit >/dev/null 2>&1; exit 0' TERM
+  trap 'stop_ovn_daemon ovn-northd; exit $?' TERM
   check_ovn_daemonset_version "1.4.0"
   rm -f ${OVN_RUNDIR}/ovn-northd.pid
   rm -f ${OVN_RUNDIR}/ovn-northd.*.ctl
@@ -1725,7 +1724,12 @@ ovnkube-controller-with-node() {
   # send sig term to background job (ovnkube-node process), remove CNI conf and resume background job until it ends.
   # currently we the process to background, therefore wait until that process removes its pid file on exit.
   # if the pid file doesnt exist, we exit immediately.
-  trap 'kill $(jobs -p) ; rm -f /etc/cni/net.d/10-ovn-kubernetes.conf ; wait_ovnkube_controller_with_node_done; exit 0' TERM
+  trap 'kill $(jobs -p)
+        if [[ ${ovnkube_node_mode} != "dpu" ]]; then
+          rm -f /etc/cni/net.d/10-ovn-kubernetes.conf
+        fi
+        wait_ovnkube_controller_with_node_done
+        exit 0' TERM
   check_ovn_daemonset_version "1.4.0"
   rm -f ${OVN_RUNDIR}/ovnkube-controller-with-node.pid
 
@@ -2770,27 +2774,29 @@ ovn-cluster-manager() {
   exit 9
 }
 
-stop_ovn_controller() {
-  local pid_file="${OVN_RUNDIR}/ovn-controller.pid"
+stop_ovn_daemon() {
+  local daemon="$1"
+  shift
+  local pid_file="${OVN_RUNDIR}/${daemon}.pid"
   local pid
 
-  # TERM can arrive before startup or after the controller has already exited.
+  # TERM can arrive before startup or after the daemon has already exited.
   if [[ ! -e "${pid_file}" ]]; then
     return 0
   fi
   if ! pid=$(cat "${pid_file}"); then
-    echo "Failed to read ovn-controller PID file ${pid_file}" >&2
+    echo "Failed to read ${daemon} PID file ${pid_file}" >&2
     return 1
   fi
   if [[ ! "${pid}" =~ ^[1-9][0-9]*$ ]]; then
-    echo "Invalid ovn-controller PID in ${pid_file}" >&2
+    echo "Invalid ${daemon} PID in ${pid_file}" >&2
     return 1
   fi
 
   # A bare target can resolve to another instance through shared OVS_RUNDIR.
-  local ctl_file="${OVN_RUNDIR}/ovn-controller.${pid}.ctl"
-  if ! ovs-appctl --timeout=5 -t "${ctl_file}" exit --restart; then
-    echo "Failed to stop ovn-controller through ${ctl_file}" >&2
+  local ctl_file="${OVN_RUNDIR}/${daemon}.${pid}.ctl"
+  if ! ovs-appctl --timeout=5 -t "${ctl_file}" exit "$@"; then
+    echo "Failed to stop ${daemon} through ${ctl_file}" >&2
     return 1
   fi
   return 0
@@ -2805,7 +2811,7 @@ ovn-controller() {
   if [[ -n "${ovn_ct_zone_range}" ]]; then
     ovn-kube-util validate-ct-zone-range --conntrack-zone="${ovn_conntrack_zone}" -- "${ovn_ct_zone_range}" || exit 1
   fi
-  trap 'stop_ovn_controller; exit $?' TERM
+  trap 'stop_ovn_daemon ovn-controller --restart; exit $?' TERM
   check_ovn_daemonset_version "1.4.0"
   rm -f ${OVN_RUNDIR}/ovn-controller.pid
 
@@ -2864,7 +2870,6 @@ ovn-controller() {
   fi
 
   echo "=============== ovn-controller  start_controller"
-  rm -f /var/run/ovn-kubernetes/cni/*
   rm -f ${OVN_RUNDIR}/ovn-controller.*.ctl
 
   run_as_ovs_user_if_needed \

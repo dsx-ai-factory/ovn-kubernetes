@@ -192,9 +192,9 @@ can inherit. An empty value skips the write and preserves any existing key.
 Configure the gateway bridge's datapath separately.
 
 The startup script derives the database directory automatically as
-`/etc/ovn/<chassis-name>`. Readiness probes use `/var/run/ovn/<chassis-name>`,
-including the OVS `host-k8s-nodename` override when present. Empty instance
-settings preserve the default instance's directories and readiness commands.
+`/etc/ovn/<instance-id>`. Readiness probes use `/var/run/ovn/<instance-id>`.
+Empty instance settings preserve the default instance's directories and
+readiness commands.
 
 # Maintenance Scripts
 

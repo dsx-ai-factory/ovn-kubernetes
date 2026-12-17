@@ -473,6 +473,30 @@ func TestPortCountUsesIntegrationBridge(t *testing.T) {
 	}
 }
 
+func TestNBDBSocketIsolation(t *testing.T) {
+	originalFS, originalID, originalDir := util.AppFs, config.Default.InstanceID, config.OvnNorth.RunDir
+	t.Cleanup(func() {
+		util.AppFs, config.Default.InstanceID, config.OvnNorth.RunDir = originalFS, originalID, originalDir
+	})
+	util.AppFs = afero.NewMemMapFs()
+	require.NoError(t, afero.WriteFile(util.AppFs, config.OvsPaths.RunDir+"ovnnb_db.sock", nil, 0o600))
+
+	config.Default.InstanceID = ""
+	path, err := getNBDBSockPath()
+	require.NoError(t, err)
+	require.Equal(t, config.OvsPaths.RunDir, path)
+
+	config.Default.InstanceID = "dpf"
+	config.OvnNorth.RunDir = "/var/run/ovn/dpf/"
+	_, err = getNBDBSockPath()
+	require.Error(t, err, "a missing local socket must not select the unnamed peer")
+
+	require.NoError(t, afero.WriteFile(util.AppFs, config.OvnNorth.RunDir+"ovnnb_db.sock", nil, 0o600))
+	path, err = getNBDBSockPath()
+	require.NoError(t, err)
+	require.Equal(t, config.OvnNorth.RunDir, path)
+}
+
 func TestNodePortMetricUsesInstanceKey(t *testing.T) {
 	ovsClient, cleanup, err := libovsdbtest.NewOVSTestHarness(libovsdbtest.TestSetup{
 		OVSData: []libovsdbtest.TestData{&vswitchd.OpenvSwitch{

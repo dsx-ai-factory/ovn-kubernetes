@@ -516,6 +516,65 @@ func TestSetExec(t *testing.T) {
 	}
 }
 
+func TestOvsDbPropertiesUseConfiguredPaths(t *testing.T) {
+	originalNB, originalSB := config.OvnNorth.DbLocation, config.OvnSouth.DbLocation
+	originalRunner, originalExec := runner, RunCmdExecRunner
+	t.Cleanup(func() {
+		config.OvnNorth.DbLocation, config.OvnSouth.DbLocation = originalNB, originalSB
+		runner, RunCmdExecRunner = originalRunner, originalExec
+	})
+
+	for _, tc := range []struct {
+		name, nbPath, sbPath string
+	}{
+		{"custom filenames", "/etc/ovn/ovnnb/data.db", "/etc/ovn/ovnsb/data.db"},
+		{"instance named ovnnb", "/etc/ovn/ovnnb/ovnnb_db.db", "/etc/ovn/ovnnb/ovnsb_db.db"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config.OvnNorth.DbLocation, config.OvnSouth.DbLocation = tc.nbPath, tc.sbPath
+			props := GetOvsDbProperties()
+			require.Len(t, props, 2)
+			assert.Equal(t, "OVN_Northbound", props[0].DbName)
+			assert.Equal(t, tc.nbPath, props[0].DbAlias)
+			assert.Equal(t, "OVN_Southbound", props[1].DbName)
+			assert.Equal(t, tc.sbPath, props[1].DbAlias)
+
+			fexec := ovntest.NewFakeExec()
+			require.NoError(t, SetExec(fexec))
+			RunCmdExecRunner = &defaultExecRunner{}
+			fexec.AddFakeCmdsNoOutputNoError([]string{
+				"ovn-appctl -t " + config.OvnNorth.RunDir + "ovnnb_db.ctl --timeout=5 memory/show",
+				"ovn-appctl -t " + config.OvnSouth.RunDir + "ovnsb_db.ctl --timeout=5 memory/show",
+			})
+			for _, db := range props {
+				_, _, err := db.AppCtl(5, "memory/show")
+				require.NoError(t, err)
+			}
+			require.True(t, fexec.CalledMatchesExpected(), fexec.ErrorDesc())
+		})
+	}
+}
+
+func TestOVNRunDirWithoutOVNAppctl(t *testing.T) {
+	originalRunner, originalID, originalDir := runner, config.Default.InstanceID, config.OvnNorth.RunDir
+	t.Cleanup(func() {
+		runner, config.Default.InstanceID, config.OvnNorth.RunDir = originalRunner, originalID, originalDir
+	})
+
+	exec := new(mock_k8s_io_utils_exec.Interface)
+	exec.On("LookPath", ovnAppctlCommand).Return("", os.ErrNotExist)
+	exec.On("LookPath", mock.Anything).Return("/bin/tool", nil)
+
+	config.Default.InstanceID = ""
+	require.NoError(t, SetExec(exec))
+	assert.Equal(t, config.OvsPaths.RunDir, GetOvnRunDir())
+
+	config.Default.InstanceID = "dpf"
+	config.OvnNorth.RunDir = "/var/run/ovn/dpf/"
+	require.NoError(t, SetExec(exec))
+	assert.Equal(t, config.OvnNorth.RunDir, GetOvnRunDir())
+}
+
 func TestSetExecWithoutOVS(t *testing.T) {
 	mockKexecIface := new(mock_k8s_io_utils_exec.Interface)
 	tests := []struct {

@@ -9,6 +9,10 @@ SPDX-License-Identifier: Apache-2.0
 {{- $nameDict := split "/" $clusterDefaultNad }}
 {{- $nadNs := $nameDict._0 }}
 {{- $nadName := $nameDict._1 }}
+{{- $instanceID := "" }}
+{{- with index .Subcharts "ovnkube-single-node-zone" }}
+  {{- $instanceID = .Values.ovnInstanceID }}
+{{- end }}
 apiVersion: "k8s.cni.cncf.io/v1"
 kind: NetworkAttachmentDefinition
 metadata:
@@ -26,7 +30,7 @@ spec:
     "name" : "{{ $nadName }}",
     "netAttachDefName": "{{ $nadNs }}/{{ $nadName }}",
     "type" : "ovn-k8s-cni-overlay",
-    "logFile": "/var/log/ovn-kubernetes/ovn-k8s-cni-overlay.log",
+    "logFile": "/var/log/ovn-kubernetes{{ with $instanceID }}/{{ . }}{{ end }}/ovn-k8s-cni-overlay.log",
     "logLevel": "5",
     "logfile-maxsize": 100,
     "logfile-maxbackups": 5,

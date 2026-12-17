@@ -121,8 +121,7 @@ spec:
         resources:
           {{- toYaml .Values.ovnkubeSingleNodeZoneNbdb.resources | nindent 10 }}
         env:
-        - name: OVN_INSTANCE_ID
-          value: {{ default "" .Values.ovnInstanceID | quote }}
+        {{- include "ovnkube-single-node-zone.instanceEnv" . | nindent 8 }}
         - name: OVN_DAEMONSET_VERSION
           value: "1.4.0"
         - name: OVN_LOGLEVEL_NB
@@ -190,8 +189,7 @@ spec:
         resources:
           {{- toYaml .Values.ovnkubeSingleNodeZoneSbdb.resources | nindent 10 }}
         env:
-        - name: OVN_INSTANCE_ID
-          value: {{ default "" .Values.ovnInstanceID | quote }}
+        {{- include "ovnkube-single-node-zone.instanceEnv" . | nindent 8 }}
         - name: OVN_DAEMONSET_VERSION
           value: "1.4.0"
         - name: OVN_LOGLEVEL_SB
@@ -253,8 +251,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: spec.nodeName
-        - name: OVN_INSTANCE_ID
-          value: {{ default "" .Values.ovnInstanceID | quote }}
+        {{- include "ovnkube-single-node-zone.instanceEnv" . | nindent 8 }}
         - name: OVN_DAEMONSET_VERSION
           value: "1.4.0"
         - name: OVN_LOGLEVEL_NORTHD
@@ -380,8 +377,7 @@ spec:
         - name: OVN_VTEP_IFACE
           value: {{ . | quote }}
         {{- end }}
-        - name: OVN_INSTANCE_ID
-          value: {{ default "" .Values.ovnInstanceID | quote }}
+        {{- include "ovnkube-single-node-zone.instanceEnv" . | nindent 8 }}
         - name: OVN_CT_ZONE_RANGE
           value: {{ default "" .Values.ctZoneRange | quote }}
         {{- if .Values.global.enableCoredumps }}
@@ -688,8 +684,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: spec.nodeName
-        - name: OVN_INSTANCE_ID
-          value: {{ default "" .Values.ovnInstanceID | quote }}
+        {{- include "ovnkube-single-node-zone.instanceEnv" . | nindent 8 }}
         - name: OVN_CT_ZONE_RANGE
           value: {{ default "" .Values.ctZoneRange | quote }}
         {{- with .Values.ovnDatapathType }}
