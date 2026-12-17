@@ -8,7 +8,10 @@ if [[ ! -f ${file} ]] ; then
     exit 1
 fi
 
-curl -sS --max-time 3 --unix-socket /var/run/ovn-kubernetes/cni/ovn-cni-server.sock -X POST http://dummy/ > /dev/null 2>/root/err.txt
+# Older charts pass no argument and keep the original three-second budget.
+socket_timeout_seconds=${1:-3}
+curl -sS --max-time "${socket_timeout_seconds}" --unix-socket /var/run/ovn-kubernetes/cni/ovn-cni-server.sock \
+    -X POST http://dummy/ > /dev/null 2>/root/err.txt
 if [ $? -ne 0 ]; then
     echo "ERROR: ovn-cni-server.sock is not working"
     echo "$(< /root/err.txt)"

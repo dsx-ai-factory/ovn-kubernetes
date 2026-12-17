@@ -647,19 +647,27 @@ spec:
         {{- end }}
         - name: COREDNS_CLUSTER_IP
           value: {{ include "ovn-kubernetes.corednsClusterIP" (dict "Values" $.Values) }}
-        # ovnkube-node-liveness-check.sh checks
-        # - 10-ovn-kubernetes.conf is present
-        # - ovn-cni-server.sock is serving cni requests
+        # Wait for CNI before kubelet runs liveness and readiness checks.
+        startupProbe:
+          exec:
+            command:
+              - /bin/bash
+              - /root/ovnkube-node-liveness-check.sh
+              - "8"
+          periodSeconds: 10
+          failureThreshold: 180
+          timeoutSeconds: 10
+        # Check that the CNI config exists and the CNI socket responds.
         livenessProbe:
           exec:
             command:
-            - /bin/bash
-            - /root/ovnkube-node-liveness-check.sh
+              - /bin/bash
+              - /root/ovnkube-node-liveness-check.sh
+              - "8"
           failureThreshold: 3
-          initialDelaySeconds: 30
           periodSeconds: 30
           successThreshold: 1
-          timeoutSeconds: 5  
+          timeoutSeconds: 10
         # ovnkube-node-readiness-check.sh checks
         # - whether the metrics server is running since it is one of the last things we do,
         # - also checks if we can access KUBERNETES_SERVICE_HOST:KUBERNETES_SERVICE_PORT
