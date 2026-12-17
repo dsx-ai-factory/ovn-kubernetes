@@ -64,6 +64,11 @@ Launch OVN-Kubernetes using
 helm install ovn-kubernetes . -f values-single-node-zone.yaml
 ```
 
+The `ovnkube-node-dpu-host` DaemonSet runs the CNI server on the Kubernetes
+host. Its startup probe waits for that server before liveness and readiness
+begin. See [Node startup and health probes](launching-ovn-kubernetes-with-helm.md#node-startup-and-health-probes)
+for the probe timings.
+
 ## Generating credentials for accessing this cluster from DPU
 
 ### Per-DPU workload credentials

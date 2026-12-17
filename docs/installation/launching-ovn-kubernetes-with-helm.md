@@ -79,3 +79,23 @@ The chart uses `values-single-node-zone.yaml` by default.
 
 See the [helm chart README](https://github.com/dsx-ai-factory/ovn-kubernetes/blob/release-2.4/charts/ovn-kubernetes/README.md)
 for the full list of helm values supported by this chart.
+
+### Node startup and health probes
+
+The startup probe checks for the CNI config and a response from the local CNI
+socket. Kubelet waits for that check to pass before running liveness and
+readiness probes. This gives nodes on large clusters time to initialize CNI
+before liveness can trigger a restart.
+
+The single-node-zone controller and DPU-host agent use these timings.
+
+| Probe | Period (seconds) | Timeout (seconds) | Consecutive failures |
+| --- | ---: | ---: | ---: |
+| `startup` | 10 | 10 | 180 |
+| `liveness` | 30 | 10 | 3 |
+| `readiness` | 30 | 15 | 3 |
+
+The startup probe gives the node about 30 minutes to initialize CNI before
+kubelet restarts the container. Startup and liveness each allow eight seconds
+for the CNI socket to respond within the ten-second probe timeout. Use the
+updated chart and node image together to get the longer socket wait.
