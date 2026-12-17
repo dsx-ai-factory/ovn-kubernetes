@@ -82,6 +82,10 @@ if [ "${ENABLE_NO_OVERLAY:-false}" != true ]; then
   skip_label "Feature:NoOverlay"
 fi
 
+# Downstream FRR peers with an external router and does not listen for
+# incoming BGP sessions between nodes, which managed CUDNs require.
+skip_label "Feature:NoOverlayManagedRouting"
+
 # Generic route-advertisement tests expect every UDN to be active on every node,
 # which does not hold with dynamic UDN allocation. Dedicated dynamic UDN route-
 # advertisement coverage runs with the control-plane tests.
