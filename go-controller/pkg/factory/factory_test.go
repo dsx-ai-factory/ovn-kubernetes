@@ -2626,3 +2626,41 @@ func TestConfigMapInformerScope(t *testing.T) {
 		})
 	}
 }
+
+func TestEndpointSliceSelector(t *testing.T) {
+	originalFeatures := config.OVNKubernetesFeature
+	t.Cleanup(func() { config.OVNKubernetesFeature = originalFeatures })
+	config.OVNKubernetesFeature.EnableMultiNetwork = true
+
+	sliceLabels := map[string]labels.Set{
+		"regular":            {discovery.LabelServiceName: "service"},
+		"headless":           {discovery.LabelServiceName: "service", corev1.IsHeadlessService: ""},
+		"mirrored":           {ovntypes.LabelUserDefinedServiceName: "service"},
+		"empty service name": {discovery.LabelServiceName: ""},
+		"unlabeled":          {},
+	}
+	for _, tc := range []struct {
+		name                string
+		networkSegmentation bool
+		want                []string
+	}{
+		{name: "without network segmentation", want: []string{"regular"}},
+		{name: "with network segmentation", networkSegmentation: true, want: []string{"regular", "mirrored", "empty service name", "unlabeled"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			config.OVNKubernetesFeature.EnableNetworkSegmentation = tc.networkSegmentation
+			var options metav1.ListOptions
+			getEndpointSliceSelector()(&options)
+			selector, err := labels.Parse(options.LabelSelector)
+			g.Expect(err).NotTo(HaveOccurred(), "failed to parse EndpointSlice selector %q", options.LabelSelector)
+			var selected []string
+			for name, slice := range sliceLabels {
+				if selector.Matches(slice) {
+					selected = append(selected, name)
+				}
+			}
+			g.Expect(selected).To(ConsistOf(tc.want), "unexpected EndpointSlices selected by %q", options.LabelSelector)
+		})
+	}
+}
