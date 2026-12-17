@@ -1,5 +1,10 @@
 # 2.5.0-pr
 - development version for the next release; entries accumulate here until 2.5.0 is cut.
+- let an umbrella chart that embeds this one forward the DPUService `serviceDaemonSet`
+  values to the DPU DaemonSet, through the new `ovn-kubernetes.dpuServiceDaemonSet`
+  helper. Previously those values reached the DaemonSet only when a DPUService installed
+  this chart directly, so an embedded install silently lost the node selector, the
+  update strategy, the resources, and the DPF pod labels and annotations.
 - bound every step of the ovnkube-node readiness check and raise its probe timeout to 15s,
   so a hung API VIP or DNS lookup is reported by name instead of as a generic probe timeout.
 - stop granting ovnkube-node and the DPU-host node read access to the Secrets of the
