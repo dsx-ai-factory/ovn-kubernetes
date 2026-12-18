@@ -54,6 +54,11 @@ func NewZoneChassisHandler(sbClient libovsdbclient.Client, localNodeName string,
 // Open the local OVS socket only for chassis adoption so regular
 // reconciliation can run on controllers without local OVS.
 func readLocalChassisID() (string, error) {
+	// Named OVN instances share the OVS system-id but have distinct chassis.
+	if config.Default.OvnChassisName != "" {
+		return config.Default.OvnChassisName, nil
+	}
+
 	stopCh := make(chan struct{})
 	defer close(stopCh)
 

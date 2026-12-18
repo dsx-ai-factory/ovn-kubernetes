@@ -57,6 +57,17 @@ func TestReadLocalChassisID(t *testing.T) {
 	if id != systemID {
 		t.Fatalf("got local OVS system ID %q, want %q", id, systemID)
 	}
+
+	oldChassisName := config.Default.OvnChassisName
+	t.Cleanup(func() { config.Default.OvnChassisName = oldChassisName })
+	config.Default.OvnChassisName = "blue-node"
+	id, err = readLocalChassisID()
+	if err != nil {
+		t.Fatalf("read the configured chassis name: %v", err)
+	}
+	if id != config.Default.OvnChassisName {
+		t.Fatalf("got local chassis ID %q, want %q", id, config.Default.OvnChassisName)
+	}
 }
 
 var _ = ginkgo.Describe("Zone Interconnect Chassis Operations", func() {
