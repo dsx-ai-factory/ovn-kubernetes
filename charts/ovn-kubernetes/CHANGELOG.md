@@ -1,5 +1,24 @@
-# [unrelased]
-- let an umbrella chart that embeds this one forward the DPUService `serviceDaemonSet`
+# 2.4.7
+- node: request classless static routes (DHCP option 121) for DHCP IPAM, on
+  both the plugin configuration and the one-shot exchange used for KubeVirt
+  VMs, and install on-link routes before routes through a gateway.
+- node: preserve the other `k8s.ovn.org/pod-networks` entries when the
+  DPU-host CNI updates a secondary DHCP attachment, instead of re-encoding
+  them and losing fields the DPU's ovnkube-controller wrote.
+- ovn: filter EndpointSlices for headless services at the API server again,
+  excluding only the headless label when network segmentation is enabled so
+  mirrored slices stay eligible.
+- ovn: describe the `unixctl_received` and `unixctl_replied` counters as
+  ovsdb-server control-socket commands rather than OVSDB client RPCs.
+- helm: gate liveness and readiness on a startup probe in the
+  single-node-zone and DPU-host DaemonSets, so a node that is slow to
+  initialize CNI is not restarted mid-startup. The CNI socket check is
+  allowed eight seconds, which needs this release's node image.
+- helm: enforce DPU host ownership of the health Lease with a
+  ValidatingAdmissionPolicy when node identity is enabled, so one host cannot
+  write another's heartbeat and a host can initialize its Lease while the DPU
+  webhook is down.
+- helm: let an umbrella chart that embeds this one forward the DPUService `serviceDaemonSet`
   values to the DPU DaemonSet, through the new `ovn-kubernetes.dpuServiceDaemonSet`
   helper. Previously those values reached the DaemonSet only when a DPUService installed
   this chart directly, so an embedded install silently lost the node selector, the

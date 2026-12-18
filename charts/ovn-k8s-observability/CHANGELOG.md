@@ -1,3 +1,15 @@
+# 2.4.7
+- dashboard: pass raw bytes with Grafana's IEC `bytes` unit in the container
+  memory timeseries, which divided working-set bytes by 1024³ and then
+  formatted the result as decimal GB, understating memory by about 6.87%.
+- dashboard: retitle the OVN DB and Host / OVS panels built on
+  `unixctl_received` and `unixctl_replied`, which count ovsdb-server
+  control-socket commands rather than OVSDB client RPCs, and correct three
+  further panel descriptions on the Host / OVS dashboard.
+
+The `dashboard` subchart moves to 2.4.5 for those fixes. The `alert-rule`
+subchart is unchanged and stays at 2.4.5.
+
 # 2.4.6
 - helm: carry this chart's version with the distribution's, so that a tree
   checked out at `v2.4.6` holds the observability chart of the same number

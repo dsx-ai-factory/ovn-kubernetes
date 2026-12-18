@@ -7,6 +7,79 @@ its comparison baseline. Small fixes and internal refactoring are omitted.
 Downstream releases are numbered `2.MINOR.PATCH`, where `MINOR` tracks the
 upstream minor release the drop is based on.
 
+## [2.4.7]
+
+Changes since 2.4.6 on `release-2.4`. The upstream baseline is unchanged at
+`release-1.4` at commit
+[`e76d1e4168015d150bd0eb78e64bb0652396ce32`](https://github.com/ovn-kubernetes/ovn-kubernetes/commit/e76d1e4168015d150bd0eb78e64bb0652396ce32),
+which carries no upstream tag. No upstream merge landed in this window, so
+everything below was written directly on `release-2.4`.
+
+### Networking and IP management
+
+- **DHCP-advertised routes never reaching the pod:** The DHCP IPAM plugin
+  asked only for the subnet mask and the router, so a server that answers only
+  what was requested — dnsmasq among them — never sent option 121, and the pod
+  came up without its classless static routes. Both the plugin configuration
+  and the one-shot exchange that reports routes for KubeVirt VMs now request
+  the option. On-link routes are installed before routes through a gateway,
+  because the kernel rejects a route whose gateway it cannot reach yet and
+  option 121 imposes no ordering of its own, and a destination that already
+  has a route is no longer logged as freshly applied.
+- **Pod network entries lost on a DPU-host update:** The DPU-host CNI
+  re-encoded every entry of `k8s.ovn.org/pod-networks` when updating a
+  secondary DHCP attachment, dropping fields that a newer ovnkube-controller
+  on the DPU had written into the default network entry — which the DPU-host
+  webhook then rejected, since a host may not modify that entry. Only the
+  entry for the attachment being updated is rewritten now, and the original
+  JSON of every other entry is preserved.
+- **Headless Services back off the EndpointSlice watch:** EndpointSlices for
+  headless Services are filtered at the API server again, which cuts watch
+  traffic on a cluster running many of them. The filter had been dropped
+  entirely when network segmentation was enabled, so that mirrored slices
+  stayed eligible; in that case it now excludes the headless label alone.
+
+### Security and hardening
+
+- **DPU hosts restricted to their own health Lease:** A shared Role let one
+  DPU host create or update another host's heartbeat Lease in the OVN
+  namespace. With node identity enabled, a ValidatingAdmissionPolicy now ties
+  the Lease name to the username on the host certificate. Enforcing it in the
+  API server rather than the webhook means a host can still initialize its own
+  Lease while the DPU webhook is down.
+
+### Observability
+
+- **Memory panels understating usage:** The container memory timeseries
+  divided working-set bytes by 1024³ and then formatted the result as decimal
+  GB, reporting roughly 6.87% less memory than the pod was using. The panels
+  now pass raw bytes with Grafana's IEC unit.
+- **unixctl counters labelled as OVSDB RPCs:** `unixctl_received` and
+  `unixctl_replied` count control-socket commands served by `ovsdb-server`,
+  such as `ovn-appctl`, not client RPCs against the database. Their help
+  strings and the OVN DB and Host / OVS panels that chart them now say so,
+  along with three further panel descriptions on the Host / OVS dashboard that
+  described the wrong metric or target.
+
+### Deployment and images
+
+- **ovnkube-node restarted before CNI was ready:** On a large cluster, a node
+  can take longer to initialize CNI than the liveness probe tolerates, so
+  kubelet restarted the container mid-startup. A startup probe now gates both
+  liveness and readiness in the single-node-zone and DPU-host DaemonSets,
+  allowing about 30 minutes before a restart, and the CNI socket check is
+  given eight seconds to answer within a ten-second probe.
+- **DPUService values lost in an embedded install:** Helm passes nothing but
+  `global` down to a dependency, so the `serviceDaemonSet` values DPF writes
+  at the root of the chart it installs reached the DPU DaemonSet only when a
+  DPUService installed this chart directly. An umbrella chart embedding it is
+  the DPUService root instead, and the DaemonSet lost the node selector, the
+  update strategy, the resources, and the DPF pod labels — including the
+  `svc.dpu.nvidia.com/service` label the DPUService controller matches on for
+  privileged pod enforcement. The merge moved into an
+  `ovn-kubernetes.dpuServiceDaemonSet` helper that any ancestor can call, with
+  the DaemonSet still rendered exactly once.
+
 ## [2.4.6]
 
 Changes since 2.4.5 on `release-2.4`. The upstream baseline moves from
