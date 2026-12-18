@@ -50,20 +50,22 @@ require (
 	github.com/gaissmai/cidrtree v0.1.4 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
-	github.com/go-openapi/jsonpointer v0.21.1 // indirect
+	github.com/go-openapi/core/json v0.0.3 // indirect
+	github.com/go-openapi/go-yaml v0.0.5 // indirect
+	github.com/go-openapi/jsonpointer v1.0.4 // indirect
 	github.com/go-openapi/jsonreference v0.21.0 // indirect
-	github.com/go-openapi/swag v0.25.4 // indirect
-	github.com/go-openapi/swag/cmdutils v0.25.4 // indirect
-	github.com/go-openapi/swag/conv v0.25.4 // indirect
-	github.com/go-openapi/swag/fileutils v0.25.4 // indirect
-	github.com/go-openapi/swag/jsonname v0.25.4 // indirect
-	github.com/go-openapi/swag/jsonutils v0.25.4 // indirect
-	github.com/go-openapi/swag/loading v0.25.4 // indirect
-	github.com/go-openapi/swag/mangling v0.25.4 // indirect
-	github.com/go-openapi/swag/netutils v0.25.4 // indirect
-	github.com/go-openapi/swag/stringutils v0.25.4 // indirect
-	github.com/go-openapi/swag/typeutils v0.25.4 // indirect
-	github.com/go-openapi/swag/yamlutils v0.25.4 // indirect
+	github.com/go-openapi/swag v0.30.0 // indirect; CVE-2026-85280
+	github.com/go-openapi/swag/cmdutils v0.30.0 // indirect
+	github.com/go-openapi/swag/conv v0.30.0 // indirect
+	github.com/go-openapi/swag/fileutils v0.30.0 // indirect
+	github.com/go-openapi/swag/jsonutils v0.30.0 // indirect
+	github.com/go-openapi/swag/loading v0.30.0 // indirect
+	github.com/go-openapi/swag/mangling v0.30.0 // indirect
+	github.com/go-openapi/swag/netutils v0.30.0 // indirect
+	github.com/go-openapi/swag/pools v0.30.0 // indirect
+	github.com/go-openapi/swag/stringutils v0.30.0 // indirect
+	github.com/go-openapi/swag/typeutils v0.30.0 // indirect
+	github.com/go-openapi/swag/yamlutils v0.30.0 // indirect; CVE-2026-85280
 	github.com/go-playground/locales v0.14.1 // indirect
 	github.com/go-playground/universal-translator v0.18.1 // indirect
 	github.com/go-playground/validator/v10 v10.30.3 // indirect
@@ -130,7 +132,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.44.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.10.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.3 // indirect
-	go.yaml.in/yaml/v3 v3.0.4 // indirect
+	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/exp v0.0.0-20251219203646-944ab1f22d93 // indirect
 	golang.org/x/mod v0.42.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
