@@ -118,7 +118,8 @@ fi
 # OVNKUBE_SKIP_CTMARK_HOSTPORTS - list of tcp/udp ports of host services that must not be subjected to CT-Marking
 # OVNKUBE_SECURE_MGMT_PORT - secure the management port by ACLs. Disabled by default.
 # OVNKUBE_ENABLE_KATA_DAN - when true, enable Kata DAN config generation support
-# OVN_INSTANCE_ID - DNS label of at most 8 characters, empty for the default instance
+# OVN_INSTANCE_ID - DNS label of at most 8 characters, empty for the default instance.
+#                   Must be empty when OVNKUBE_NODE_MODE=dpu.
 #                   The integration bridge is br-int for the default instance and br-int-<id> otherwise.
 # OVN_DATAPATH_TYPE - optional OVS datapath type for this controller's integration bridge
 # OVN_CT_ZONE_RANGE - decimal min-max range (1 <= min <= max <= 65535), required for ovn-controller when OVN_INSTANCE_ID is set
@@ -132,15 +133,16 @@ cmd=${1:-""}
 
 bracketify() { case "$1" in *:*) echo "[$1]" ;; *) echo "$1" ;; esac; }
 
-# DPU mode can refresh K8S_NODE after the initial OVS lookup.
-ovn_chassis_name() {
-  echo "${K8S_NODE}-${ovn_instance_id}"
-}
-
 validate_ovn_instance_config() {
-  local instance_id="$1" ct_zone_range="$2"
+  local instance_id="$1" ct_zone_range="$2" node_mode="$3"
   local LC_ALL=C
   local instance_id_pattern='^[a-z0-9]([a-z0-9-]{0,6}[a-z0-9])?$'
+
+  # ovnkube-init.sh provisions only the unnamed DPU's host and gateway keys.
+  if [[ "$node_mode" == "dpu" && -n "$instance_id" ]]; then
+    echo "OVN_INSTANCE_ID must be empty when OVNKUBE_NODE_MODE=dpu" >&2
+    return 1
+  fi
 
   if [[ -n "$instance_id" && ! "$instance_id" =~ $instance_id_pattern ]]; then
     printf 'invalid OVN_INSTANCE_ID %s: expected a DNS label of at most 8 characters\n' "$instance_id" >&2
@@ -162,8 +164,8 @@ validate_ovn_instance_config() {
 
 external_id_key() {
   local key="$1"
-  if [[ -n "${ovn_instance_id}" ]]; then
-    echo "${key}-$(ovn_chassis_name)"
+  if [[ -n "${ovn_chassis_name}" ]]; then
+    echo "${key}-${ovn_chassis_name}"
   else
     echo "${key}"
   fi
@@ -254,12 +256,13 @@ ovn_northd_opts=${OVN_NORTHD_OPTS:-""}
 
 # ovn-controller
 ovn_controller_opts=${OVN_CONTROLLER_OPTS:-""}
+ovnkube_node_mode=${OVNKUBE_NODE_MODE:-"full"}
 ovn_instance_id=${OVN_INSTANCE_ID:-""}
 ovn_datapath_type=${OVN_DATAPATH_TYPE:-""}
 ovn_ct_zone_range=${OVN_CT_ZONE_RANGE:-""}
 
 # ovn-controller consumes these settings without going through Go config validation.
-validate_ovn_instance_config "$ovn_instance_id" "$ovn_ct_zone_range" || exit 1
+validate_ovn_instance_config "$ovn_instance_id" "$ovn_ct_zone_range" "$ovnkube_node_mode" || exit 1
 integration_bridge="br-int${ovn_instance_id:+-${ovn_instance_id}}"
 
 # set the log level for ovnkube
@@ -443,8 +446,6 @@ if [[ -n "${ovnkube_cluster_default_nad}" ]]; then
   ovnkube_cluster_default_nad_flag="--cluster-default-nad=${ovnkube_cluster_default_nad}"
 fi
 
-# OVNKUBE_NODE_MODE - is the mode which ovnkube node operates
-ovnkube_node_mode=${OVNKUBE_NODE_MODE:-"full"}
 ovnkube_publish_dpu_serial_flag=
 if [[ ${ovnkube_node_mode} == "dpu-host" && ${OVNKUBE_NODE_PUBLISH_DPU_SERIAL:-false} == "true" ]]; then
   ovnkube_publish_dpu_serial_flag="--publish-dpu-serial"
@@ -522,8 +523,7 @@ ovn_disable_requestedchassis=${OVN_DISABLE_REQUESTEDCHASSIS:-true}
 ovn_k8s_node=
 # Keep the legacy host override for unnamed stacks. A named full-mode stack
 # must not adopt host metadata belonging to a DPU-mode peer sharing OVS.
-if [[ ${ovnkube_node_mode} != "dpu-host" &&
-      ( -z ${ovn_instance_id} || ${ovnkube_node_mode} == "dpu" ) ]]; then
+if [[ ${ovnkube_node_mode} != "dpu-host" && -z ${ovn_instance_id} ]]; then
   ovn_k8s_node=$(ovs-vsctl --if-exists get Open_vSwitch . external_ids:host-k8s-nodename | tr -d '\"')
   if [[ ! -z $ovn_k8s_node ]]; then
     echo "host-k8s-nodename is set, overriding K8S_NODE with $ovn_k8s_node"
@@ -531,9 +531,11 @@ if [[ ${ovnkube_node_mode} != "dpu-host" &&
   fi
 fi
 
+ovn_chassis_name=""
 if [[ -n "${ovn_instance_id}" ]]; then
   K8S_NODE=${K8S_NODE:-${ovn_pod_host}}
-  ovn_controller_opts="--ovn-controller-system-id=$(ovn_chassis_name) ${ovn_controller_opts}"
+  ovn_chassis_name="${K8S_NODE}-${ovn_instance_id}"
+  ovn_controller_opts="--ovn-controller-system-id=${ovn_chassis_name} ${ovn_controller_opts}"
 fi
 
 # OVNKUBE_SECURE_MGMT_PORT - enable secure management port
