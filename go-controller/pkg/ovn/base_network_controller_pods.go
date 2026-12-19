@@ -371,6 +371,14 @@ func (bnc *BaseNetworkController) podExpectedInLogicalCache(pod *corev1.Pod) boo
 		!util.PodCompleted(pod)
 }
 
+func (bnc *BaseNetworkController) shouldEnsurePodLogicalPort(pod *corev1.Pod, nadKey string) bool {
+	if !util.PodScheduled(pod) || !bnc.podExpectedInLogicalCache(pod) {
+		return false
+	}
+	portInfo, err := bnc.logicalPortCache.get(pod.Namespace, pod.Name, nadKey)
+	return err != nil || !portInfo.expires.IsZero()
+}
+
 func (bnc *BaseNetworkController) getExpectedSwitchName(pod *corev1.Pod) (string, error) {
 	switchName := pod.Spec.NodeName
 	if bnc.IsUserDefinedNetwork() {
@@ -409,7 +417,7 @@ func (bnc *BaseNetworkController) addLogicalPortToNetwork(ctx context.Context, p
 	podDesc := fmt.Sprintf("%s/%s/%s", nadKey, pod.Namespace, pod.Name)
 	switchName, err := bnc.getExpectedSwitchName(pod)
 	if err != nil {
-		return nil, nil, nil, false, fmt.Errorf("[%s] failed geting expected switch name when adding logical switch port: %v", podDesc, err)
+		return nil, nil, nil, false, fmt.Errorf("[%s] failed getting expected switch name when adding logical switch port: %v", podDesc, err)
 	}
 
 	// it is possible to try to add a pod here that has no node. For example if a pod was deleted with

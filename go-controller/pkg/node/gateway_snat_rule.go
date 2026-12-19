@@ -4,6 +4,7 @@
 package node
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"strings"
@@ -16,7 +17,7 @@ import (
 
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/config"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/kube"
-	ovsops "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/libovsdb/ops/ovs"
+	ovsops "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/libovsdb/ops"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/util"
 )
 
@@ -66,7 +67,7 @@ func (nc *DefaultNodeNetworkController) updateL3GatewayConfig(nodeAnnotator kube
 	if err := util.SetL3GatewayConfig(nodeAnnotator, l3GwConfig); err != nil {
 		return err
 	}
-	return nodeAnnotator.Run()
+	return nodeAnnotator.Run(context.Background())
 }
 
 func getCustomGwSnatRules(ovsClient libovsdbclient.Client) (string, error) {

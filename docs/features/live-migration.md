@@ -22,8 +22,15 @@ This feature is not implemented at secondary networks, only primary networks wil
 
 ## How to enable this feature on an OVN-Kubernetes cluster?
 
-This feature is always enabled, it get triggered when a VM is annotated with 
-`kubevirt.io/allow-pod-bridge-network-live-migration: ""` and use bridge binding. 
+This feature is enabled by default, it gets triggered when a VM is annotated with
+`kubevirt.io/allow-pod-bridge-network-live-migration: ""` and use bridge binding.
+
+It can be turned off with the `--disable-kubevirt-live-migration` flag of
+`ovnkube` and `ovnkube-identity` (`global.disableKubevirtLiveMigration` in the
+Helm chart). VM pods
+are then handled as regular pods on all networks and do not keep their
+connectivity across a migration. They keep their addresses only when the
+addresses come from an IPAMClaim (persistent IPs).
 
 ## Workflow Description
 
@@ -190,7 +197,7 @@ overridden with the following command line options:
 For dual stack, ovn-kubernetes is configuring the IPv6 address to guest VMs using
 DHCPv6, but the IPv6 default gateway has to be configured manually.
 Since this address is the same - `fe80::1` - the virtual machine configuration
-is stable. 
+is stable.
 
 Both the ipv4 and ipv6 configurations have to be activated.
 
@@ -254,7 +261,7 @@ storage:
 
 ### Kubevirt Introduction
 
-At kubevirt every VM is executed inside a "virt-launcher" pod; how the "virt-launcher" pod net interface is "bound" to the VM is specified by the network binding at the VM spec, ovn-kubernetes support live migration of the KubeVirt network bridge binding. 
+At kubevirt every VM is executed inside a "virt-launcher" pod; how the "virt-launcher" pod net interface is "bound" to the VM is specified by the network binding at the VM spec, ovn-kubernetes support live migration of the KubeVirt network bridge binding.
 
 The KubeVirt bridge binding adds  a bridge and a tap device and connects the existing pod interface as a port of the aforementioned bridge. When IPAM is configured on the pod interface, a DHCP server is started to advertise the pod's IP to DHCP aware VMs.
 
@@ -274,19 +281,19 @@ To implement live migration ovn-kubernetes do the following:
 
 **Point to point routing:**
 
-When the VM is running at a node that does not "own" it's IP address - e.g. after a live migration - 
+When the VM is running at a node that does not "own" it's IP address - e.g. after a live migration -
 point to point routing is done with static routes: at the local zone (zone where
 vm is running) a route to route inbound traffic to the VM and a cluster wide
 route to route egress n/s traffic to the gw router; at remote zones a static
 route to route traffic to the migrated VM over the transit switch port address.
-By doing this, the VM can live migrate to different node and keep previous 
+By doing this, the VM can live migrate to different node and keep previous
 addresses (IP / MAC), thus preserving n/s and e/w communication, and ensuring traffic
 goes over the node where the VM is running. The latter reduces inter node communication.
 
 If the VM is going back to the node that "owns" the ip, those static routes
 should be reconciled (deleted).
 
-If the transit switch port address is 10.64.0.3 and gw router is 10.64.0.2, 
+If the transit switch port address is 10.64.0.3 and gw router is 10.64.0.2,
 those below are the static routes added to the topology:
 
 ```text
@@ -344,7 +351,7 @@ priority than the ones from the node logical switch so ARP flows are not overrid
 The logical switch port for new VMs will use ovn-k ipam to reserve an IP address,
 and when live-migrating the VM, the LSP address will be re-used.
 
-CNI must avoid setting the IP address on the migration destination pod, but ovn-k controllers should 
+CNI must avoid setting the IP address on the migration destination pod, but ovn-k controllers should
 preserve the IP allocation, that is done when ovn-k detects that the pod is
 live migratable.
 
@@ -354,10 +361,10 @@ Also the DHCP options will be configured to deliver the address to the VMs
     ┌──────────────────────┐   ┌────────────────────┐
     │logical switch node1  │   │logical switch node2│
     └──────────────────────┘   └────────────────────┘
-┌──────────────────────┐  │     │   ┌──────────────────────┐      
-│ lsp ns-virt-launcher1│──┘     └───│ lsp ns-virt-launcher2│     
+┌──────────────────────┐  │     │   ┌──────────────────────┐
+│ lsp ns-virt-launcher1│──┘     └───│ lsp ns-virt-launcher2│
 │ dhcpv4_options: 1234 │            │ dhcpv4_options: 1234 │
-│ address:             │            │ address:             │    
+│ address:             │            │ address:             │
 │  0a:58:0a:f4:00:01   │            │  0a:58:0a:f4:00:01   │
 │  10.244.0.8          │            │  10.244.0.8          │
 └──────────────────────┘            └──────────────────────┘
@@ -374,7 +381,7 @@ Also the DHCP options will be configured to deliver the address to the VMs
 
 **Virt-launcher pod address:**
 The CNI will not set an address at virt-launcher pod netns, that address is
-assigned to the VM with the DHCP options from the LSP, this allows to use 
+assigned to the VM with the DHCP options from the LSP, this allows to use
 kubevirt bridge binding with pod networking and still do live migration.
 
 #### IPAM
@@ -385,10 +392,10 @@ after VM live migration.
 
 One scenario for live migration is to shut down the node the VMs were migrated
 from, this means that the IPAM node subnet should go back to the pool but since
-the migrated VMs contains IPs from it those IPs should reserved in case the 
+the migrated VMs contains IPs from it those IPs should reserved in case the
 subnet is assigned to a new node.
 
-On that case before assigning the subnet to the node the VMs ips need to be 
+On that case before assigning the subnet to the node the VMs ips need to be
 reserved so they don't get assigned to new pods
 
 Another scenario is ovn-kubernetes controllers restarting after live migration.
@@ -399,7 +406,7 @@ In that case, the zone's `ovnkube-controller` should discover which IP pool the 
 
 To detect that a pod is migratable KubevirtVm the annotation `kubevirt.io/allow-pod-bridge-network-live-migration`
 has to be present and also the label `vm.kubevirt.io/name=vm1`, on that case
-the point to point routes will be created after live migration and also a 
+the point to point routes will be created after live migration and also a
 DHCPOptions will be configured to serve the ip configuration to the VM
 
 During live migration there are two virt-launcher pods with different names for the same VM (source and target). The `ovnkube-controller` in each zone uses `CreationTimestamp` and `kubevirt.io/vm=vm1`

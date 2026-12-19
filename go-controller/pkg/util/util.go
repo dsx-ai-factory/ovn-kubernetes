@@ -222,29 +222,6 @@ func GetNodeAddresses(ipv4, ipv6 bool, nodes ...*corev1.Node) (ipsv4 []net.IP, i
 	return
 }
 
-func getFromOVSExternalIds(field string) (string, error) {
-	value, stderr, err := RunOVSVsctl("--if-exists", "get",
-		"Open_vSwitch", ".", "external_ids:"+field)
-	if err != nil {
-		klog.Errorf("No %s configured in the local host, "+
-			"stderr: %q, error: %v", field, stderr, err)
-		return "", err
-	}
-	if value == "" {
-		return "", fmt.Errorf("empty %s configured in the local host", field)
-	}
-
-	return value, nil
-}
-
-// GetNodeChassisID returns the machine's OVN chassis ID
-func GetNodeChassisID() (string, error) {
-	if config.Default.OvnChassisName != "" {
-		return config.Default.OvnChassisName, nil
-	}
-	return getFromOVSExternalIds("system-id")
-}
-
 // GetOVSIntegrationBridgeName returns the integration bridge configured for
 // this instance, or the legacy bridge name when no override is set.
 func GetOVSIntegrationBridgeName() string {
@@ -252,6 +229,26 @@ func GetOVSIntegrationBridgeName() string {
 		return config.Default.OvnBridgeName
 	}
 	return "br-int"
+}
+
+// GetOVSIntegrationBridgeNames returns the local and peer integration bridges on this OVS instance.
+func GetOVSIntegrationBridgeNames(externalIDs map[string]string) sets.Set[string] {
+	unnamed := externalIDs["ovn-bridge"]
+	if unnamed == "" {
+		unnamed = "br-int"
+	}
+	bridges := sets.New(unnamed, GetOVSIntegrationBridgeName())
+	// ovnkube.sh publishes ovn-remote-<chassis> before ovn-bridge-<chassis>.
+	// Look up the exact companion key: ovn-bridge-mappings and other
+	// ovn-bridge-* settings do not identify integration bridges.
+	for key := range externalIDs {
+		if chassis, ok := strings.CutPrefix(key, "ovn-remote-"); ok && chassis != "" {
+			if name := externalIDs["ovn-bridge-"+chassis]; name != "" {
+				bridges.Insert(name)
+			}
+		}
+	}
+	return bridges
 }
 
 // OvnExternalIDKey returns an OVS external_ids key scoped to the configured

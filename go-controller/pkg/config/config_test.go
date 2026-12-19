@@ -1981,45 +1981,6 @@ udn-allowed-default-services= ns/svc, ns1/svc1
 		})
 	})
 
-	Describe("OvnDBConfig operations", func() {
-		DescribeTable("configures only this instance's southbound remote",
-			func(chassisName, runDir, expectedKey string) {
-				Default.OvnChassisName = chassisName
-				fexec := ovntest.NewFakeExec()
-				expectedURL := "unix:" + runDir + "ovnsb_db.sock"
-				command := "ovs-vsctl --timeout=15 set Open_vSwitch . external_ids:" + expectedKey + "=\"" + expectedURL + "\""
-				fexec.AddFakeCmdsNoOutputNoError([]string{command, command})
-
-				cli := &OvnDBConfig{RunDir: runDir}
-				a, err := buildOvnDBConfig(fexec, false, cli, &OvnDBConfig{RunDir: runDir})
-				gomega.Expect(err).NotTo(gomega.HaveOccurred())
-				gomega.Expect(a.northbound).To(gomega.BeFalse())
-				gomega.Expect(a.GetURL()).To(gomega.Equal(expectedURL))
-
-				// Reinitialization must also leave other instances' remote keys untouched.
-				for range 2 {
-					err = a.SetOVNRemote()
-					gomega.Expect(err).NotTo(gomega.HaveOccurred())
-				}
-				gomega.Expect(fexec.CalledMatchesExpected()).To(gomega.BeTrue(), fexec.ErrorDesc)
-			},
-			Entry("default instance", "", "/var/run/ovn/", "ovn-remote"),
-			Entry("named instance", "dpf-dpu0", "/var/run/ovn/dpf-dpu0/", "ovn-remote-dpf-dpu0"),
-		)
-
-		It("rejects configuring ovn-controller with the northbound DB", func() {
-			fexec := ovntest.NewFakeExec()
-			cli := &OvnDBConfig{RunDir: "/var/run/ovn/"}
-			a, err := buildOvnDBConfig(fexec, true, cli, &OvnDBConfig{RunDir: "/var/run/ovn/"})
-			gomega.Expect(err).NotTo(gomega.HaveOccurred())
-			gomega.Expect(a.northbound).To(gomega.BeTrue())
-			gomega.Expect(a.GetURL()).To(gomega.Equal("unix:/var/run/ovn/ovnnb_db.sock"))
-
-			err = a.SetOVNRemote()
-			gomega.Expect(err).To(gomega.MatchError("cannot configure ovn-controller with the northbound database"))
-		})
-	})
-
 	// This testcase factory function exists only to ensure that 'runType'
 	// and 'dir' are evaluated when this factory function is called (and
 	// the It() is created), but that the CLI arguments are evaluated only

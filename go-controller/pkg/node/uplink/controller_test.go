@@ -825,6 +825,7 @@ func TestNodeUplinkControllerSkipsUnchangedStatus(t *testing.T) {
 			controller, client := newTestController(t, fakeHostDiscoverer{}, fakeBridgeResolver{}, state)
 
 			g.Expect(controller.updateUplinkStateStatus(
+				context.Background(),
 				state,
 				"breth0",
 				newStatusTestHostState(),
@@ -881,6 +882,7 @@ func TestNodeUplinkControllerAppliesOwnedStatusClears(t *testing.T) {
 			controller, client := newTestController(t, fakeHostDiscoverer{}, fakeBridgeResolver{}, state)
 
 			g.Expect(controller.updateUplinkStateStatus(
+				context.Background(),
 				state,
 				"breth0",
 				test.hostState,
@@ -1738,7 +1740,7 @@ func TestEnsureUplinkStateGetsExistingObjectAfterCreateRace(t *testing.T) {
 	fakeClient := client.UplinkClient.(*uplinkfake.Clientset)
 	fakeClient.ClearActions()
 
-	state, err := controller.ensureUplinkState(uplink, nodeConfig, nil)
+	state, err := controller.ensureUplinkState(context.Background(), uplink, nodeConfig, nil)
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	g.Expect(state.Spec.UplinkName).To(gomega.Equal("br-blue"))
 	g.Expect(state.Spec.NodeName).To(gomega.Equal("node-a"))
@@ -2235,8 +2237,8 @@ func TestIntegrationBridgeAssignmentUpdates(t *testing.T) {
 		"ovn-bridge-mappings":      "physnet:br-ex",
 		"ovn-bridge-datapath-type": "system",
 	}}
-	g.Expect(integrationBridgeNames(before.ExternalIDs).Has("br-int")).To(gomega.BeTrue())
-	g.Expect(integrationBridgeNames(after.ExternalIDs)).To(gomega.Equal(sets.New(util.GetOVSIntegrationBridgeName(), "main-int", "fabric-a")))
+	g.Expect(util.GetOVSIntegrationBridgeNames(before.ExternalIDs).Has("br-int")).To(gomega.BeTrue())
+	g.Expect(util.GetOVSIntegrationBridgeNames(after.ExternalIDs)).To(gomega.Equal(sets.New(util.GetOVSIntegrationBridgeName(), "main-int", "fabric-a")))
 	controller.handleOVSBridgeEvent(vswitchd.OpenvSwitchTable, before, after)
 	controller.handleOVSBridgeEvent(vswitchd.OpenvSwitchTable, after, before)
 	g.Expect(reconciler.Reconciles).To(gomega.HaveLen(2))
@@ -2370,7 +2372,7 @@ type fakeBridgeResolver struct {
 }
 
 func (r fakeBridgeResolver) IntegrationBridges() (sets.Set[string], error) {
-	return integrationBridgeNames(nil), nil
+	return util.GetOVSIntegrationBridgeNames(nil), nil
 }
 
 func (r fakeBridgeResolver) Resolve(_ string) (string, error) {

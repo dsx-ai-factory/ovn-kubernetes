@@ -463,6 +463,10 @@ func startFakeController(oc *DefaultNetworkController, wg *sync.WaitGroup) []*ne
 }
 
 func startDefaultNodeController(oc *DefaultNetworkController) {
+	// init() is skipped here, so create the transit switch it would create.
+	if oc.Transport() != types.NetworkTransportNoOverlay {
+		gomega.Expect(oc.zoneICHandler.EnsureTransitSwitch()).To(gomega.Succeed(), "failed to create the transit switch before node reconciliation")
+	}
 	gomega.Expect(oc.startNodeReconciliation()).To(gomega.Succeed())
 	ginkgo.DeferCleanup(func() {
 		if oc.nodeReconciler != nil {
@@ -643,7 +647,7 @@ var _ = ginkgo.Describe("Default network controller operations", func() {
 		nodeHostCIDRs = sets.New(fmt.Sprintf("%s/24", node1.NodeIP))
 		err = util.SetNodeHostCIDRs(nodeAnnotator, nodeHostCIDRs)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
-		err = nodeAnnotator.Run()
+		err = nodeAnnotator.Run(context.Background())
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 		nbClient, sbClient, libovsdbCleanup, err = libovsdbtest.NewNBSBTestHarness(dbSetup)
@@ -760,7 +764,7 @@ var _ = ginkgo.Describe("Default network controller operations", func() {
 
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 			ginkgo.By("Syncing node with OVNK")
-			node, err := oc.kube.GetNodeForWindows(testNode.Name)
+			node, err := oc.kube.GetNodeForWindows(context.Background(), testNode.Name)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 			err = oc.syncNodeManagementPortDefault(node, node.Name, []*net.IPNet{subnet})
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
@@ -840,7 +844,7 @@ var _ = ginkgo.Describe("Default network controller operations", func() {
 			gomega.Expect(util.SetL3GatewayConfig(nodeAnnotator, dualStackGatewayConfig)).To(gomega.Succeed())
 			gomega.Expect(util.SetNodeHostSubnetAnnotation(nodeAnnotator, ovntest.MustParseIPNets(node1.NodeSubnet, "aef0:0:0:1::/64"))).To(gomega.Succeed())
 			gomega.Expect(util.SetNodeHostCIDRs(nodeAnnotator, sets.New(fmt.Sprintf("%s/24", node1.NodeIP), "fd99::2/64"))).To(gomega.Succeed())
-			gomega.Expect(nodeAnnotator.Run()).To(gomega.Succeed())
+			gomega.Expect(nodeAnnotator.Run(context.Background())).To(gomega.Succeed())
 
 			recordingClient := libovsdbtest.NewRecordingClient(nbClient)
 			oc.nbClient = recordingClient
@@ -1061,7 +1065,7 @@ var _ = ginkgo.Describe("Default network controller operations", func() {
 			// modify the node and trigger an update
 			err = nodeAnnotator.Set("foobar", "baz")
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
-			err = nodeAnnotator.Run()
+			err = nodeAnnotator.Run(context.Background())
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 			gomega.Consistently(func() uint32 {
 				return atomic.LoadUint32(&podsWereListed)
@@ -1315,7 +1319,7 @@ var _ = ginkgo.Describe("Default network controller operations", func() {
 			gomega.Expect(nodeAnnotator.Set(util.OVNNodeEncapIPs, []string{node1.NodeIP})).To(gomega.Succeed())
 			gomega.Expect(nodeAnnotator.Set(util.OvnTransitSwitchPortAddr,
 				map[string]string{"ipv4": "100.88.0.2/16"})).To(gomega.Succeed())
-			gomega.Expect(nodeAnnotator.Run()).To(gomega.Succeed())
+			gomega.Expect(nodeAnnotator.Run(context.Background())).To(gomega.Succeed())
 
 			startFakeController(oc, wg)
 
@@ -1427,7 +1431,7 @@ var _ = ginkgo.Describe("Default network controller operations", func() {
 			gomega.Expect(nodeAnnotator.Set(util.OVNNodeEncapIPs, []string{node1.NodeIP})).To(gomega.Succeed())
 			gomega.Expect(nodeAnnotator.Set(util.OvnTransitSwitchPortAddr,
 				map[string]string{"ipv4": "100.88.0.2/16", "ipv6": "fd97::2/64"})).To(gomega.Succeed())
-			gomega.Expect(nodeAnnotator.Run()).To(gomega.Succeed())
+			gomega.Expect(nodeAnnotator.Run(context.Background())).To(gomega.Succeed())
 
 			startFakeController(oc, wg)
 
@@ -1515,7 +1519,7 @@ var _ = ginkgo.Describe("Default network controller operations", func() {
 			gomega.Expect(nodeAnnotator.Set(util.OVNNodeEncapIPs, []string{node1.NodeIP})).To(gomega.Succeed())
 			gomega.Expect(nodeAnnotator.Set(util.OvnTransitSwitchPortAddr,
 				map[string]string{"ipv4": "100.88.0.2/16"})).To(gomega.Succeed())
-			gomega.Expect(nodeAnnotator.Run()).To(gomega.Succeed())
+			gomega.Expect(nodeAnnotator.Run(context.Background())).To(gomega.Succeed())
 
 			startFakeController(oc, wg)
 
@@ -1558,7 +1562,7 @@ var _ = ginkgo.Describe("Default network controller operations", func() {
 			node1.GatewayRouterNextHop = "172.16.16.111"
 			l3Config := node1.gatewayConfig(config.GatewayModeShared, uint(vlanID))
 			gomega.Expect(util.SetL3GatewayConfig(nodeAnnotator, l3Config)).To(gomega.Succeed())
-			gomega.Expect(nodeAnnotator.Run()).To(gomega.Succeed())
+			gomega.Expect(nodeAnnotator.Run(context.Background())).To(gomega.Succeed())
 
 			ginkgo.By("waiting for the gateway sync to fail and set the marker")
 			// as above, allow for a serialized in-flight reconciliation plus
@@ -1688,6 +1692,13 @@ func TestController_syncNodes(t *testing.T) {
 
 	node1Name := "node1"
 	nodeRmName := "deleteMeNode"
+	remoteNode := newNode("remote-node", "192.168.1.2/24")
+	remoteChassis := &sbdb.Chassis{
+		Name:        chassisIDForNode(remoteNode.Name),
+		Hostname:    remoteNode.Name,
+		ExternalIDs: map[string]string{libovsdbops.ChassisNodeNameExternalID: remoteNode.Name},
+		OtherConfig: map[string]string{"is-remote": "true"},
+	}
 
 	transitSwitch := nbdb.LogicalSwitch{
 		Name:        types.TransitSwitch,
@@ -1697,6 +1708,7 @@ func TestController_syncNodes(t *testing.T) {
 
 	tests := []struct {
 		name         string
+		templatesOff bool
 		initialNBDB  []libovsdbtest.TestData
 		expectedNBDB []libovsdbtest.TestData
 		initialSBDB  []libovsdbtest.TestData
@@ -1798,7 +1810,27 @@ func TestController_syncNodes(t *testing.T) {
 			},
 		},
 		{
-			name: "removes stale chassis and chassis private",
+			name: "keeps the remote chassis when removing leftover local topology",
+			initialNBDB: []libovsdbtest.TestData{
+				&nbdb.LogicalSwitch{Name: remoteNode.Name, OtherConfig: map[string]string{"subnet": "10.1.0.0/24"}},
+				&nbdb.LogicalRouter{Name: types.GWRouterPrefix + remoteNode.Name},
+				&nbdb.ChassisTemplateVar{Chassis: remoteChassis.Name},
+			},
+			expectedNBDB: []libovsdbtest.TestData{},
+			initialSBDB:  []libovsdbtest.TestData{remoteChassis},
+			expectedSBDB: []libovsdbtest.TestData{remoteChassis},
+		},
+		{
+			name:         "removes stale chassis, chassis private and template variables with service templates disabled",
+			templatesOff: true,
+			initialNBDB: []libovsdbtest.TestData{
+				&nbdb.LogicalRouter{Name: types.GWRouterPrefix + nodeRmName},
+				&nbdb.ChassisTemplateVar{Chassis: chassisIDForNode(nodeRmName)},
+				&nbdb.ChassisTemplateVar{Chassis: chassisIDForNode(node1Name)},
+			},
+			expectedNBDB: []libovsdbtest.TestData{
+				&nbdb.ChassisTemplateVar{Chassis: chassisIDForNode(node1Name)},
+			},
 			initialSBDB: []libovsdbtest.TestData{
 				&sbdb.Chassis{Name: chassisIDForNode(node1Name), Hostname: node1Name},
 				&sbdb.ChassisPrivate{Name: chassisIDForNode(node1Name)},
@@ -1876,7 +1908,8 @@ func TestController_syncNodes(t *testing.T) {
 				node1Name,
 			)
 			gomega.Expect(err).ToNot(gomega.HaveOccurred())
-			err = controller.syncNodes(context.Background(), []interface{}{&testNode})
+			controller.svcTemplateSupport = !tt.templatesOff
+			err = controller.syncNodes(context.Background(), []interface{}{&testNode, remoteNode})
 			if err != nil {
 				t.Fatalf("%s: Error on syncNodes: %v", tt.name, err)
 			}
@@ -1936,6 +1969,25 @@ func TestController_deleteStaleNodeChassis(t *testing.T) {
 			},
 		},
 	}
+	// Ownership takes precedence over a DPU hostname, including one that
+	// happens to match a different Kubernetes node.
+	tests = append(tests, struct {
+		name         string
+		node         corev1.Node
+		initialSBDB  []libovsdbtest.TestData
+		expectedSBDB []libovsdbtest.TestData
+	}{
+		name: "uses explicit ownership when cleaning stale DPU chassis",
+		node: tests[0].node,
+		initialSBDB: []libovsdbtest.TestData{
+			&sbdb.Chassis{Name: "old-dpu", Hostname: "dpu-hostname", ExternalIDs: map[string]string{libovsdbops.ChassisNodeNameExternalID: "node1"}},
+			&sbdb.ChassisPrivate{Name: "old-dpu"},
+			&sbdb.Chassis{Name: "other-node", Hostname: "node1", ExternalIDs: map[string]string{libovsdbops.ChassisNodeNameExternalID: "node2"}},
+		},
+		expectedSBDB: []libovsdbtest.TestData{
+			&sbdb.Chassis{Name: "other-node", Hostname: "node1", ExternalIDs: map[string]string{libovsdbops.ChassisNodeNameExternalID: "node2"}},
+		},
+	})
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			stopChan := make(chan struct{})

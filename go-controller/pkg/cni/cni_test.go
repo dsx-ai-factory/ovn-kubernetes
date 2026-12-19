@@ -48,10 +48,18 @@ import (
 )
 
 type podRequestInterfaceOpsStub struct {
+	configureOVSClients    []client.Client
+	configureErr           error
 	unconfiguredInterfaces []*PodInterfaceInfo
+	unconfigureOVSClients  []client.Client
+	unconfigureErr         error
 }
 
-func (stub *podRequestInterfaceOpsStub) ConfigureInterface(pr *PodRequest, _ client.Client, _ PodInfoGetter, pii *PodInterfaceInfo) ([]*current.Interface, error) {
+func (stub *podRequestInterfaceOpsStub) ConfigureInterface(pr *PodRequest, ovsClient client.Client, _ PodInfoGetter, pii *PodInterfaceInfo) ([]*current.Interface, error) {
+	stub.configureOVSClients = append(stub.configureOVSClients, ovsClient)
+	if stub.configureErr != nil {
+		return nil, stub.configureErr
+	}
 	if len(pii.IPs) > 0 {
 		return []*current.Interface{
 			{
@@ -65,9 +73,10 @@ func (stub *podRequestInterfaceOpsStub) ConfigureInterface(pr *PodRequest, _ cli
 	}
 	return nil, nil
 }
-func (stub *podRequestInterfaceOpsStub) UnconfigureInterface(_ *PodRequest, ifInfo *PodInterfaceInfo, _ corev1listers.PodLister, _ *corev1.Pod) error {
+func (stub *podRequestInterfaceOpsStub) UnconfigureInterface(_ *PodRequest, ovsClient client.Client, ifInfo *PodInterfaceInfo, _ corev1listers.PodLister, _ *corev1.Pod) error {
 	stub.unconfiguredInterfaces = append(stub.unconfiguredInterfaces, ifInfo)
-	return nil
+	stub.unconfigureOVSClients = append(stub.unconfigureOVSClients, ovsClient)
+	return stub.unconfigureErr
 }
 
 // dhcpPodRequestInterfaceOpsStub mimics ConfigureInterface for DHCP IPAM
@@ -277,17 +286,20 @@ var _ = Describe("Network Segmentation", func() {
 				},
 			}
 		})
-		It("should not fail at cmdAdd or cmdDel", func() {
+		It("should not fail at cmdAdd", func() {
 			startCNIServer(testing.NewNamespace(pod.Namespace), pod)
 
 			By("cmdAdd primary pod interface should be added")
 			response := handlePodRequest()
 			Expect(response.Result).NotTo(BeNil())
 			Expect(response.Result.Interfaces).To(HaveLen(2))
-			By("cmdDel primary pod interface should be removed")
+		})
+		It("should not fail at cmdDel", func() {
+			startCNIServer(testing.NewNamespace(pod.Namespace), pod)
 			pr.Command = CNIDel
 			handlePodRequest()
 			Expect(prInterfaceOpsStub.unconfiguredInterfaces).To(HaveLen(1))
+			Expect(prInterfaceOpsStub.unconfigureOVSClients).To(ConsistOf(cniServer.ovsClient))
 		})
 	})
 	Context("with network segmentation fg enabled and annotation with role field", func() {
@@ -310,7 +322,7 @@ var _ = Describe("Network Segmentation", func() {
 			})
 
 			Context("with CNI Privileged Mode", func() {
-				It("should not fail at cmdAdd or cmdDel", func() {
+				It("should not fail at cmdAdd", func() {
 					startCNIServer(testing.NewNamespace(pod.Namespace), pod)
 					By("cmdAdd primary pod interface should be added")
 					response := handlePodRequest()
@@ -319,14 +331,25 @@ var _ = Describe("Network Segmentation", func() {
 					Expect(response.Result.Interfaces).To(HaveLen(2))
 					Expect(response.PrimaryUDNPodInfo).To(BeNil())
 					Expect(response.PrimaryUDNPodReq).To(BeNil())
-					By("cmdDel primary pod interface should be removed")
+				})
+				It("should not fail at cmdDel", func() {
+					startCNIServer(testing.NewNamespace(pod.Namespace), pod)
 					pr.Command = CNIDel
 					handlePodRequest()
 					Expect(prInterfaceOpsStub.unconfiguredInterfaces).To(HaveLen(1))
+					Expect(prInterfaceOpsStub.unconfigureOVSClients).To(ConsistOf(cniServer.ovsClient))
 				})
 				It("should fail cmdAdd when the server has no OVS client", func() {
 					startCNIServer(testing.NewNamespace(pod.Namespace), pod)
 					cniServer.ovsClient = nil
+
+					_, err := cniServer.handleCNIRequest(podRequestToHTTPRequest(&pr))
+					Expect(err).To(MatchError(ContainSubstring("OVS client is required in privileged mode")))
+				})
+				It("should fail cmdDel when the server has no OVS client", func() {
+					startCNIServer(testing.NewNamespace(pod.Namespace), pod)
+					cniServer.ovsClient = nil
+					pr.Command = CNIDel
 
 					_, err := cniServer.handleCNIRequest(podRequestToHTTPRequest(&pr))
 					Expect(err).To(MatchError(ContainSubstring("OVS client is required in privileged mode")))
@@ -594,35 +617,23 @@ var _ = Describe("CNI ports on a configured integration bridge", func() {
 		ifInfo = &PodInterfaceInfo{NetName: ovntypes.DefaultNetworkName, NADKey: ovntypes.DefaultNetworkName}
 	})
 
-	It("uses ovs-vsctl on the configured bridge for ADD, retry cleanup and DEL", func(ctx SpecContext) {
-		exec := testing.NewFakeExec()
-		Expect(SetExec(exec)).To(Succeed())
-		DeferCleanup(ResetRunner)
-		const add = "ovs-vsctl --timeout=30 --may-exist add-port br-blue veth-new other_config:transient=true" +
-			" -- set interface veth-new external_ids:attached_mac= external_ids:iface-id=ns_pod external_ids:iface-id-ver= external_ids:sandbox=sandbox" +
-			" -- --if-exists remove interface veth-new external_ids " + ovntypes.NetworkExternalID +
-			" -- --if-exists remove interface veth-new external_ids " + ovntypes.NADExternalID +
-			" -- --if-exists remove interface veth-new external_ids " + ovntypes.LegacyNetworkExternalID
-		exec.AddFakeCmds([]*testing.ExpectedCmd{
-			{Cmd: genOVSGetCmd("bridge", bridgeName, "datapath_type", "")},
-			{Cmd: genOVSFindCmd("30", "Interface", "name", "external-ids:iface-id=ns_pod"), Output: "veth-old\nveth-new"},
-			{Cmd: "ovs-vsctl --timeout=30 --with-iface del-port br-blue veth-old"},
-			{Cmd: genOVSFindCmd("30", "Interface", "external_ids", "name="+hostIface)},
-			{Cmd: genOVSGetCmd("Open_vSwitch", ".", "other_config", "hw-offload")},
-			{Cmd: add, Err: fmt.Errorf("first add failed")},
-			{Cmd: "ovs-vsctl --timeout=30 --if-exists del-port br-blue veth-new"},
-			{Cmd: add},
-			{Cmd: genOVSFindCmd("30", "interface", "name", "external-ids:sandbox=sandbox")},
-			{Cmd: genOVSFindCmd("30", "qos", "_uuid", "external-ids:sandbox=sandbox")},
-			{Cmd: genOVSGetCmd("Interface", hostIface, "external-ids", "iface-id") + " external-ids:ovn-installed", Output: "ns_pod\ntrue"},
-			{Cmd: "ovs-vsctl --timeout=30 del-port br-blue veth-new"},
-		})
-
-		Expect(ConfigureOVS(ctx, nil, "ns", "pod", "", hostIface, ifInfo, "sandbox", "", false, nil)).To(Succeed())
+	It("deletes an owned attachment from the configured bridge", func(ctx SpecContext) {
+		ids := map[string]string{"iface-id": "ns_pod", "sandbox": "sandbox"}
+		c, cleanup, err := libovsdbtest.NewOVSTestHarness(libovsdbtest.TestSetup{OVSData: []libovsdbtest.TestData{
+			&vswitchd.OpenvSwitch{UUID: "ovs", Bridges: []string{"blue"}},
+			&vswitchd.Bridge{UUID: "blue", Name: bridgeName, Ports: []string{"new-port"}},
+			&vswitchd.Port{UUID: "new-port", Name: hostIface, Interfaces: []string{"new-iface"}},
+			&vswitchd.Interface{UUID: "new-iface", Name: hostIface, ExternalIDs: ids},
+		}})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(cleanup.Cleanup)
 		links.On("LinkDelete", link).Return(nil).Once()
-		pr := &PodRequest{CNIConf: &ovncnitypes.NetConf{}}
-		pr.deletePort(hostIface, "ns", "pod")
-		Expect(exec.CalledMatchesExpected()).To(BeTrue(), exec.ErrorDesc())
+		pr := &PodRequest{ctx: ctx, SandboxID: "sandbox", CNIConf: &ovncnitypes.NetConf{}}
+		pr.deletePort(c, hostIface, "ns", "pod")
+		Eventually(c).Should(libovsdbtest.HaveData([]libovsdbtest.TestData{
+			&vswitchd.OpenvSwitch{UUID: "ovs", Bridges: []string{"blue"}},
+			&vswitchd.Bridge{UUID: "blue", Name: bridgeName},
+		}))
 		links.AssertExpectations(GinkgoT())
 	})
 
@@ -710,15 +721,7 @@ var _ = Describe("DHCP IPAM workload differentiation", func() {
 		prInterfaceOpsStub *dhcpPodRequestInterfaceOpsStub
 		cniServer          *Server
 		wf                 factory.NodeWatchFactory
-		fexec              *testing.FakeExec
 		dhcpStub           *dhcpOpsStub
-	)
-
-	// cmdDel resolves the host-side OVS interface of a DeviceID-backed
-	// attachment with these lookups (newest key first, NAD-key fallback)
-	const (
-		hostIfaceFindCmd         = "ovs-vsctl --timeout=30 --no-heading --format=csv --data=bare --columns=name find Interface external-ids:sandbox=824bceff24af3 external_ids:pod-if-name=net1"
-		hostIfaceFallbackFindCmd = "ovs-vsctl --timeout=30 --no-heading --format=csv --data=bare --columns=name find Interface external-ids:sandbox=824bceff24af3 external_ids:k8s.ovn.org/nad=foo-ns/localnet-nad"
 	)
 
 	dhcpIP := func() *current.IPConfig {
@@ -735,10 +738,6 @@ var _ = Describe("DHCP IPAM workload differentiation", func() {
 
 		prInterfaceOpsStub = &dhcpPodRequestInterfaceOpsStub{}
 		podRequestInterfaceOps = prInterfaceOpsStub
-
-		// every expected ovs-vsctl invocation is declared per spec
-		fexec = testing.NewFakeExec()
-		Expect(SetExec(fexec)).To(Succeed())
 
 		fakeNetworkManager = &networkmanager.FakeNetworkManager{
 			PrimaryNetworks: make(map[string]util.NetInfo),
@@ -793,7 +792,6 @@ var _ = Describe("DHCP IPAM workload differentiation", func() {
 	AfterEach(func() {
 		dhcpOps = &defaultDHCPOps{}
 		podRequestInterfaceOps = &defaultPodRequestInterfaceOps{}
-		ResetRunner()
 		if wf != nil {
 			wf.Shutdown()
 			wf = nil
@@ -1091,14 +1089,11 @@ var _ = Describe("DHCP IPAM workload differentiation", func() {
 			fakeSriovnetOps.On("IsVfPciVfioBound", "0000:65:00.2").Return(true)
 			// the DeviceID teardown path resolves the host-side OVS interface;
 			// none exists in this harness and the lookup failure is tolerated
-			fexec.AddFakeCmd(&testing.ExpectedCmd{Cmd: hostIfaceFindCmd, Output: ""})
-			fexec.AddFakeCmd(&testing.ExpectedCmd{Cmd: hostIfaceFallbackFindCmd, Output: ""})
 			startCNIServer(testing.NewNamespace(podNamespace), pod)
 
 			handlePodRequest()
 
 			Expect(dhcpStub.delCalls).To(BeZero(), "the guest owns a VFIO device's lease; no RELEASE may be sent")
-			Expect(fexec.CalledMatchesExpected()).To(BeTrue())
 		})
 	})
 })

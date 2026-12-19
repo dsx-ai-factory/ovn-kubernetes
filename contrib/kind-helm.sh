@@ -807,10 +807,8 @@ EOF
 }
 
 # install_ovs_tools_on_nodes installs ovs-vsctl and ovs-ofctl on every kind node.
-# Strictly, only unprivileged mode needs them: there the CNI plugin running
-# on the node plugs the pod interface into OVS itself, so the OVS client
-# tools have to be on the node's PATH. They are installed for every
-# deployment anyway because they make debugging from the node easier.
+# They are installed for debugging; CNI operations use libovsdb in both
+# privileged and unprivileged modes and do not require these executables.
 # They talk to the ovs-node pod through the sockets in /var/run/openvswitch;
 # the node must not run OVS daemons of its own, so the package's units are
 # masked before installing it.
@@ -925,11 +923,7 @@ if [ "$OVN_ENABLE_DNSNAMERESOLVER" == true ]; then
     update_coredns_deployment_image
 fi
 if [ "$ENABLE_ROUTE_ADVERTISEMENTS" == true ]; then
-  frr_port=0
-  if [ "$ENABLE_NO_OVERLAY_MANAGED_ROUTING" == true ]; then
-    # Enable bgp port listening on node, required for managed mode. FRR will listen on port 179 to receive BGP updates from other nodes.
-    frr_port=179
-  elif [ "${DPU_MODE}" != "host" ]; then
+  if [ "$ENABLE_NO_OVERLAY_MANAGED_ROUTING" != true ] && [ "${DPU_MODE}" != "host" ]; then
     # external FRR is required for unmanaged mode where the FRR-K8S speakers run.
     deploy_frr_external_container
     deploy_bgp_external_server
@@ -937,7 +931,7 @@ if [ "$ENABLE_ROUTE_ADVERTISEMENTS" == true ]; then
   if [ "${DPU_MODE}" == "host" ]; then
     install_frr_k8s_crds
   else
-    install_frr_k8s $frr_port
+    install_frr_k8s
   fi
 fi
 if [ "$KIND_REMOVE_TAINT" == true ]; then

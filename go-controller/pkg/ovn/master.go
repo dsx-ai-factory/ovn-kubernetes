@@ -204,7 +204,7 @@ func (oc *DefaultNetworkController) checkNodeChassisMismatch(node *corev1.Node) 
 	}
 
 	for _, chassis := range chassisList {
-		if chassis.Hostname == node.Name && chassis.Name != chassisID {
+		if libovsdbops.ChassisOwnedByNode(chassis, node.Name) && chassis.Name != chassisID {
 			return chassis.Name, nil
 		}
 	}
@@ -219,7 +219,7 @@ func (oc *DefaultNetworkController) deleteStaleNodeChassis(node *corev1.Node) er
 	} else if staleChassis != "" {
 		klog.V(5).Infof("Node %s now has a new chassis ID, delete its stale chassis %s in SBDB", node.Name, staleChassis)
 		p := func(item *sbdb.Chassis) bool {
-			return item.Name == staleChassis
+			return item.Name == staleChassis && libovsdbops.ChassisOwnedByNode(item, node.Name)
 		}
 		if err = libovsdbops.DeleteChassisTemplateVar(oc.nbClient, &nbdb.ChassisTemplateVar{Chassis: staleChassis}); err != nil {
 			// Send an event and Log on failure
@@ -243,8 +243,7 @@ func (oc *DefaultNetworkController) deleteStaleNodeChassis(node *corev1.Node) er
 	return nil
 }
 
-// cleanupNodeResources deletes the node resources from the OVN Northbound database
-func (oc *DefaultNetworkController) cleanupNodeResources(nodeName string) error {
+func (oc *DefaultNetworkController) cleanupNodeTopology(nodeName string) error {
 	if err := oc.deleteNodeLogicalNetwork(nodeName); err != nil {
 		return fmt.Errorf("error deleting node %s logical network: %v", nodeName, err)
 	}
@@ -252,22 +251,24 @@ func (oc *DefaultNetworkController) cleanupNodeResources(nodeName string) error 
 	if err := oc.newGatewayManager(nodeName).Cleanup(); err != nil {
 		return fmt.Errorf("failed to clean up node %s gateway: (%w)", nodeName, err)
 	}
+	return nil
+}
 
-	// [SDN-2286]. Relying on syncNodesPeriodic() to delete Chassis when node is deleted or changed from local to remote
-	//chassisTemplateVars := make([]*nbdb.ChassisTemplateVar, 0)
-	//p := func(item *sbdb.Chassis) bool {
-	//	if item.Hostname == nodeName {
-	//		chassisTemplateVars = append(chassisTemplateVars, &nbdb.ChassisTemplateVar{Chassis: item.Name})
-	//		return true
-	//	}
-	//	return false
-	//}
-	//if err := libovsdbops.DeleteChassisWithPredicate(oc.sbClient, p); err != nil {
-	//	return fmt.Errorf("failed to remove the chassis associated with node %s in the OVN SB Chassis table: %v", nodeName, err)
-	//}
-	//if err := libovsdbops.DeleteChassisTemplateVar(oc.nbClient, chassisTemplateVars...); err != nil {
-	//	return fmt.Errorf("failed deleting chassis template variables for %s: %v", nodeName, err)
-	//}
+func (oc *DefaultNetworkController) cleanupNodeChassis(nodeName string) error {
+	chassisTemplateVars := make([]*nbdb.ChassisTemplateVar, 0)
+	p := func(item *sbdb.Chassis) bool {
+		if libovsdbops.ChassisOwnedByNode(item, nodeName) {
+			chassisTemplateVars = append(chassisTemplateVars, &nbdb.ChassisTemplateVar{Chassis: item.Name})
+			return true
+		}
+		return false
+	}
+	if err := libovsdbops.DeleteChassisWithPredicate(oc.sbClient, p); err != nil {
+		return fmt.Errorf("failed to remove the chassis associated with node %s in the OVN SB Chassis table: %v", nodeName, err)
+	}
+	if err := libovsdbops.DeleteChassisTemplateVar(oc.nbClient, chassisTemplateVars...); err != nil {
+		return fmt.Errorf("failed deleting chassis template variables for %s: %v", nodeName, err)
+	}
 	return nil
 }
 
@@ -387,10 +388,11 @@ func (oc *DefaultNetworkController) syncNodes(_ context.Context, kNodes []interf
 		klog.Warning("Failed trying to find stale gateway routers")
 	}
 
-	// Cleanup stale nodes (including gateway routers and external logical switches)
+	// A remote node can still have local switches or a gateway router left
+	// behind. Leave its chassis for syncChassis, which also sees remote nodes.
 	for _, staleSwitch := range staleSwitches.UnsortedList() {
-		if err := oc.cleanupNodeResources(staleSwitch); err != nil {
-			return fmt.Errorf("failed to cleanup node resources:%s, err:%w", staleSwitch, err)
+		if err := oc.cleanupNodeTopology(staleSwitch); err != nil {
+			return fmt.Errorf("failed to clean up topology for node %s: %w", staleSwitch, err)
 		}
 	}
 
@@ -434,13 +436,10 @@ func (oc *DefaultNetworkController) syncChassis(localNode *corev1.Node, remoteZo
 		return fmt.Errorf("failed to get chassis private list: %v", err)
 	}
 
-	templateVarList := []*nbdb.ChassisTemplateVar{}
-
-	if oc.svcTemplateSupport {
-		templateVarList, err = libovsdbops.ListTemplateVar(oc.nbClient)
-		if err != nil {
-			return fmt.Errorf("failed to get template var list: error: %w", err)
-		}
+	// Service templates may have been disabled since these rows were created.
+	templateVarList, err := libovsdbops.ListTemplateVar(oc.nbClient)
+	if err != nil {
+		return fmt.Errorf("failed to list chassis template variables: %w", err)
 	}
 
 	chassisNameMap := map[string]*sbdb.Chassis{}
@@ -533,7 +532,7 @@ func nodeNeedsSync(syncs *nodeSyncs) bool {
 		syncs.syncReroute
 }
 
-func (oc *DefaultNetworkController) addUpdateLocalNodeEvent(_ context.Context, node *corev1.Node, nSyncs *nodeSyncs) error {
+func (oc *DefaultNetworkController) addUpdateLocalNodeEvent(ctx context.Context, node *corev1.Node, nSyncs *nodeSyncs) error {
 	var hostSubnets []*net.IPNet
 	var errs []error
 	var err error
@@ -576,7 +575,7 @@ func (oc *DefaultNetworkController) addUpdateLocalNodeEvent(_ context.Context, n
 
 	// since the nodeSync objects are created knowing if hybridOverlay is enabled this should work
 	if nSyncs.syncHo && config.HybridOverlay.Enabled {
-		if err = oc.allocateHybridOverlayDRIP(node); err != nil {
+		if err = oc.allocateHybridOverlayDRIP(ctx, node); err != nil {
 			errs = append(errs, err)
 			oc.hybridOverlayFailed.Store(node.Name, true)
 		}
@@ -642,7 +641,7 @@ func (oc *DefaultNetworkController) addUpdateLocalNodeEvent(_ context.Context, n
 				}
 			}
 		}
-		if err := annotator.Run(); err != nil {
+		if err := annotator.Run(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("failed to set hybrid overlay annotations for node %s: %v", node.Name, err))
 		}
 	}
@@ -780,7 +779,10 @@ func (oc *DefaultNetworkController) deleteOVNNodeEvent(node *corev1.Node) error 
 		}
 	}
 
-	if err := oc.cleanupNodeResources(node.Name); err != nil {
+	if err := oc.cleanupNodeTopology(node.Name); err != nil {
+		return err
+	}
+	if err := oc.cleanupNodeChassis(node.Name); err != nil {
 		return err
 	}
 

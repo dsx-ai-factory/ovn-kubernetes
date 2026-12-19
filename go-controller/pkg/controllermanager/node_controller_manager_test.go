@@ -4,6 +4,7 @@
 package controllermanager
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 
 	libovsdbclient "github.com/ovn-kubernetes/libovsdb/client"
+	"github.com/ovn-kubernetes/libovsdb/ovsdb"
 
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/config"
 	uplinkfake "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/crd/uplink/v1alpha1/apis/clientset/versioned/fake"
@@ -54,6 +56,44 @@ func newTestOVSClient(ovsData []libovsdbtest.TestData) (libovsdbclient.Client, *
 func ovsPortAndInterface(portUUID, ifaceUUID, name string, extIDs map[string]string) (*vswitchd.Port, *vswitchd.Interface) {
 	return &vswitchd.Port{UUID: portUUID, Name: name, Interfaces: []string{ifaceUUID}},
 		&vswitchd.Interface{UUID: ifaceUUID, Name: name, ExternalIDs: extIDs}
+}
+
+type stalePortFailureClient struct {
+	libovsdbclient.Client
+	interfaceLists int
+	failedIface    string
+}
+
+func (c *stalePortFailureClient) WhereCacheByUUIDs(predicate any, uuids ...string) libovsdbclient.ConditionalAPI {
+	conditional := c.Client.WhereCacheByUUIDs(predicate, uuids...)
+	c.interfaceLists++
+	if c.interfaceLists == 2 {
+		c.failedIface = uuids[0]
+		return &failedInterfaceList{ConditionalAPI: conditional}
+	}
+	return conditional
+}
+
+type changedFailedPortClient struct {
+	libovsdbclient.Client
+	before func()
+}
+
+func (c *changedFailedPortClient) Transact(ctx context.Context, operations ...ovsdb.Operation) ([]ovsdb.OperationResult, error) {
+	if c.before != nil {
+		before := c.before
+		c.before = nil
+		before()
+	}
+	return c.Client.Transact(ctx, operations...)
+}
+
+type failedInterfaceList struct {
+	libovsdbclient.ConditionalAPI
+}
+
+func (*failedInterfaceList) List(context.Context, any) error {
+	return errors.New("injected interface lookup failure")
 }
 
 func expectUplinkInformers(factoryMock *factoryMocks.NodeWatchFactory) {
@@ -94,94 +134,180 @@ var _ = Describe("Healthcheck tests", func() {
 		util.ResetRunner()
 	})
 
-	Describe("checkForStaleOVSInternalPorts", func() {
-		DescribeTable("only removes failed ports from this instance's integration bridge",
-			func(bridgeName, peerBridgeName string) {
-				config.Default.OvnBridgeName = bridgeName
-				failedOfport, validOfport := -1, 5
-				root := &vswitchd.OpenvSwitch{UUID: "root-ovs"}
-				data := []libovsdbtest.TestData{root}
-				var ownBridge *vswitchd.Bridge
-				preservedPorts := make(map[string]string)
-				addPort := func(bridge *vswitchd.Bridge, portName, ifaceName, ifaceType string, ofport *int) *vswitchd.Interface {
-					port, iface := ovsPortAndInterface("port-"+portName+"-uuid", "iface-"+ifaceName+"-uuid", portName, nil)
-					iface.Name, iface.Type, iface.Ofport = ifaceName, ifaceType, ofport
-					bridge.Ports = append(bridge.Ports, port.UUID)
-					data = append(data, port, iface)
-					preservedPorts[portName] = ifaceName
-					return iface
-				}
-				for _, name := range []string{bridgeName, peerBridgeName, "br-gw-own", "br-gw-peer"} {
-					bridge := &vswitchd.Bridge{UUID: name + "-uuid", Name: name}
-					root.Bridges = append(root.Bridges, bridge.UUID)
-					data = append(data, bridge)
-					if name == bridgeName {
-						ownBridge = bridge
-						continue
-					}
-					// Unmarked gateways are also preserved while another stack
-					// is still bringing up their devices.
-					addPort(bridge, name+"-port", name+"-iface", "", &failedOfport)
-				}
-				addPort(ownBridge, "stale-internal", "stale-internal", "internal", &failedOfport)
-				addPort(ownBridge, "stale-representor", "stale-representor", "", &failedOfport)
-				addPort(ownBridge, "stale-port", "stale-interface", "", &failedOfport)
-				addPort(ownBridge, "healthy-port", "healthy-port", "internal", &validOfport)
-				addPort(ownBridge, "pending-port", "pending-port", "internal", nil)
-				addPort(ownBridge, bridgeName, bridgeName, "internal", &failedOfport)
-				udnMgmtName := util.GetNetworkScopedK8sMgmtHostIntfName(42)
-				for _, name := range []string{types.K8sMgmtIntfName, types.K8sMgmtIntfName + "_0", udnMgmtName} {
-					addPort(ownBridge, name, name, "internal", &failedOfport)
-				}
-				udnRep := addPort(ownBridge, "pf0vf7", "pf0vf7", "", &failedOfport)
-				udnRep.ExternalIDs = map[string]string{types.OvnManagementPortNameExternalID: udnMgmtName}
-				lookalike := types.K8sMgmtIntfNamePrefix + "-old"
-				addPort(ownBridge, lookalike, lookalike, "internal", &failedOfport)
-				ovsClient, cleanup := newTestOVSClient(data)
-				DeferCleanup(cleanup.Cleanup)
-				ncm := &NodeControllerManager{ovsClient: ovsClient}
-				ncm.checkForStaleOVSInternalPorts()
+	Describe("checkForFailedOVSPodPorts", func() {
+		It("continues stale port cleanup after an individual operation-building error", func() {
+			minusOne := -1
+			bridge := &vswitchd.Bridge{UUID: "bridge", Name: "br-int"}
+			data := []libovsdbtest.TestData{
+				&vswitchd.OpenvSwitch{UUID: "root", Bridges: []string{bridge.UUID}},
+				bridge,
+			}
+			for i := 0; i < 3; i++ {
+				name := fmt.Sprintf("stale-%d", i)
+				port, iface := ovsPortAndInterface(name+"-port", name+"-iface", name, map[string]string{"sandbox": name, "iface-id-ver": name, "iface-id": name})
+				iface.Ofport = &minusOne
+				bridge.Ports = append(bridge.Ports, port.UUID)
+				data = append(data, port, iface)
+			}
+			ovsClient, cleanup := newTestOVSClient(data)
+			defer cleanup.Cleanup()
+			failingClient := &stalePortFailureClient{Client: ovsClient}
 
-				for _, portName := range []string{"stale-internal", "stale-representor", "stale-port", lookalike} {
-					ifaceName := preservedPorts[portName]
-					delete(preservedPorts, portName)
-					Eventually(func() bool {
-						_, err := libovsdbops.GetOVSPort(ovsClient, portName)
-						return errors.Is(err, libovsdbclient.ErrNotFound)
-					}, 3*time.Second, 10*time.Millisecond).Should(BeTrue(), "stale port %s was not deleted", portName)
-					Eventually(func() bool {
-						_, err := libovsdbops.GetOVSInterface(ovsClient, ifaceName)
-						return errors.Is(err, libovsdbclient.ErrNotFound)
-					}, 3*time.Second, 10*time.Millisecond).Should(BeTrue(), "stale interface %s was not deleted", ifaceName)
-				}
-				for portName, ifaceName := range preservedPorts {
-					_, err := libovsdbops.GetOVSPort(ovsClient, portName)
-					Expect(err).NotTo(HaveOccurred(), "port %s should be preserved", portName)
-					_, err = libovsdbops.GetOVSInterface(ovsClient, ifaceName)
-					Expect(err).NotTo(HaveOccurred(), "interface %s should be preserved", ifaceName)
-				}
-			},
-			Entry("default integration bridge", "br-int", "br-int-blue"),
-			Entry("named integration bridge", "br-int-blue", "br-int"),
-		)
+			checkForFailedOVSPodPorts(failingClient)
 
-		It("preserves other bridges when this instance's integration bridge is not created yet", func() {
-			config.Default.OvnBridgeName = "br-int-blue"
-			failedOfport := -1
-			port, iface := ovsPortAndInterface("peer-port-uuid", "peer-iface-uuid", "peer-port", nil)
-			iface.Ofport = &failedOfport
+			Expect(failingClient.interfaceLists).To(Equal(3))
+			ports, err := libovsdbops.FindOVSPortsWithPredicate(ovsClient, func(*vswitchd.Port) bool { return true })
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ports).To(HaveLen(1))
+			Expect(ports[0].Interfaces).To(Equal([]string{failingClient.failedIface}))
+			ifaces, err := libovsdbops.FindInterfacesWithPredicate(ovsClient, func(*vswitchd.Interface) bool { return true })
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ifaces).To(HaveLen(1))
+			Expect(ifaces[0].UUID).To(Equal(failingClient.failedIface))
+			bridges, err := libovsdbops.ListBridges(ovsClient)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(bridges).To(HaveLen(1))
+			Expect(bridges[0].Ports).To(Equal([]string{ports[0].UUID}))
+		})
+
+		It("removes failed pod ports while preserving external, healthy and management ports", func() {
+			minusOne := -1
+			one := 1
+			ovsClient, ovsCleanup := newTestOVSClient([]libovsdbtest.TestData{
+				&vswitchd.OpenvSwitch{UUID: "00000000-0000-0000-0000-000000000001", Bridges: []string{
+					"00000000-0000-0000-0000-000000000002",
+					"00000000-0000-0000-0000-000000000009",
+				}},
+				&vswitchd.Bridge{UUID: "00000000-0000-0000-0000-000000000002", Name: "br-int", Ports: []string{
+					"00000000-0000-0000-0000-000000000003",
+					"00000000-0000-0000-0000-000000000007",
+				}},
+				&vswitchd.Port{UUID: "00000000-0000-0000-0000-000000000003", Name: "foo", Interfaces: []string{"00000000-0000-0000-0000-000000000004"}},
+				&vswitchd.Interface{UUID: "00000000-0000-0000-0000-000000000004", Name: "foo", Ofport: &minusOne, ExternalIDs: map[string]string{"sandbox": "sandbox", "iface-id-ver": "pod-uid", "iface-id": "ns_pod"}},
+				&vswitchd.Port{UUID: "00000000-0000-0000-0000-000000000007", Name: types.K8sMgmtIntfName, Interfaces: []string{"00000000-0000-0000-0000-000000000008"}},
+				&vswitchd.Interface{UUID: "00000000-0000-0000-0000-000000000008", Name: types.K8sMgmtIntfName, Ofport: &minusOne},
+				&vswitchd.Bridge{UUID: "00000000-0000-0000-0000-000000000009", Name: "br-other", Ports: []string{
+					"00000000-0000-0000-0000-000000000005",
+					"00000000-0000-0000-0000-000000000010",
+				}},
+				&vswitchd.Port{UUID: "00000000-0000-0000-0000-000000000005", Name: "bond0", Interfaces: []string{"00000000-0000-0000-0000-000000000006"}},
+				&vswitchd.Interface{UUID: "00000000-0000-0000-0000-000000000006", Name: "bar", Ofport: &minusOne},
+				&vswitchd.Port{UUID: "00000000-0000-0000-0000-000000000010", Name: "healthy", Interfaces: []string{"00000000-0000-0000-0000-000000000011"}},
+				&vswitchd.Interface{UUID: "00000000-0000-0000-0000-000000000011", Name: "healthy", Ofport: &one},
+			})
+			defer ovsCleanup.Cleanup()
+
+			checkForFailedOVSPodPorts(ovsClient)
+
+			_, err := libovsdbops.GetOVSPort(ovsClient, "foo")
+			Expect(err).To(MatchError(libovsdbclient.ErrNotFound))
+			_, err = libovsdbops.GetOVSPort(ovsClient, "bond0")
+			Expect(err).NotTo(HaveOccurred())
+			_, err = libovsdbops.GetOVSInterface(ovsClient, "bar")
+			Expect(err).NotTo(HaveOccurred())
+			_, err = libovsdbops.GetOVSPort(ovsClient, types.K8sMgmtIntfName)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = libovsdbops.GetOVSPort(ovsClient, "healthy")
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		DescribeTable("preserves pod ports changed after the failed-ofport snapshot", func(recovered bool) {
+			failed := -1
+			port, iface := ovsPortAndInterface("port", "iface", "rep0", map[string]string{
+				"sandbox": "old", "iface-id-ver": "uid", "iface-id": "ns_pod",
+			})
+			iface.Ofport = &failed
 			ovsClient, cleanup := newTestOVSClient([]libovsdbtest.TestData{
-				&vswitchd.OpenvSwitch{UUID: "root-ovs", Bridges: []string{"peer-bridge-uuid"}},
-				&vswitchd.Bridge{UUID: "peer-bridge-uuid", Name: "br-int", Ports: []string{port.UUID}},
+				&vswitchd.OpenvSwitch{UUID: "root", Bridges: []string{"bridge"}},
+				&vswitchd.Bridge{UUID: "bridge", Name: "br-int", Ports: []string{port.UUID}},
 				port, iface,
 			})
-			DeferCleanup(cleanup.Cleanup)
-			ncm := &NodeControllerManager{ovsClient: ovsClient}
-			ncm.checkForStaleOVSInternalPorts()
-			_, err := libovsdbops.GetOVSPort(ovsClient, port.Name)
+			defer cleanup.Cleanup()
+			wrapped := &changedFailedPortClient{Client: ovsClient, before: func() {
+				current, err := libovsdbops.GetOVSInterface(ovsClient, "rep0")
+				Expect(err).NotTo(HaveOccurred())
+				if recovered {
+					assigned := 5
+					current.Ofport = &assigned
+				} else {
+					current.ExternalIDs["sandbox"] = "new"
+				}
+				ops, err := ovsClient.Where(current).Update(current, &current.Ofport, &current.ExternalIDs)
+				Expect(err).NotTo(HaveOccurred())
+				_, err = libovsdbops.TransactAndCheck(ovsClient, ops)
+				Expect(err).NotTo(HaveOccurred())
+			}}
+			checkForFailedOVSPodPorts(wrapped)
+			_, err := libovsdbops.GetOVSPort(ovsClient, "rep0")
 			Expect(err).NotTo(HaveOccurred())
-			_, err = libovsdbops.GetOVSInterface(ovsClient, iface.Name)
+		},
+			Entry("recovered ofport", true),
+			Entry("reclaimed sandbox", false),
+		)
+
+		DescribeTable("preserves ports without exclusive pod ownership", func(bridgeName string, extIDs map[string]string, memberCount int, healthyMember bool) {
+			failed, healthy := -1, 1
+			port, iface := ovsPortAndInterface("port", "iface", "rep0", extIDs)
+			iface.Ofport = &failed
+			data := []libovsdbtest.TestData{
+				&vswitchd.OpenvSwitch{UUID: "root", Bridges: []string{"bridge"}},
+				&vswitchd.Bridge{UUID: "bridge", Name: bridgeName, Ports: []string{port.UUID}},
+				port, iface,
+			}
+			if memberCount == 2 {
+				other := &vswitchd.Interface{UUID: "other", Name: "rep1", Ofport: &failed}
+				if healthyMember {
+					other.Ofport = &healthy
+				}
+				port.Interfaces = append(port.Interfaces, other.UUID)
+				data = append(data, other)
+			}
+			ovsClient, cleanup := newTestOVSClient(data)
+			defer cleanup.Cleanup()
+			checkForFailedOVSPodPorts(ovsClient)
+			retained, err := libovsdbops.GetOVSPort(ovsClient, port.Name)
 			Expect(err).NotTo(HaveOccurred())
+			Expect(retained.Interfaces).To(HaveLen(memberCount))
+			ifaces, err := libovsdbops.FindInterfacesWithPredicate(ovsClient, func(*vswitchd.Interface) bool { return true })
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ifaces).To(HaveLen(memberCount))
+		},
+			Entry("administrator port on br-int", "br-int", map[string]string{}, 1, false),
+			Entry("administrator uplink", "br-ex", map[string]string{}, 1, false),
+			Entry("incomplete ownership metadata", "br-int", map[string]string{"sandbox": "sandbox"}, 1, false),
+			Entry("pod metadata on another bridge", "br-ex", map[string]string{"sandbox": "sandbox", "iface-id-ver": "uid", "iface-id": "ns_pod"}, 1, false),
+			Entry("bond with a healthy member", "br-int", map[string]string{"sandbox": "sandbox", "iface-id-ver": "uid", "iface-id": "ns_pod"}, 2, true),
+			Entry("bond with all members failed", "br-int", map[string]string{"sandbox": "sandbox", "iface-id-ver": "uid", "iface-id": "ns_pod"}, 2, false),
+		)
+
+		It("preserves a bridge local port without blocking other stale port cleanup", func() {
+			minusOne := -1
+			ovsClient, ovsCleanup := newTestOVSClient([]libovsdbtest.TestData{
+				&vswitchd.OpenvSwitch{
+					UUID:    "00000000-0000-0000-0000-000000000001",
+					Bridges: []string{"00000000-0000-0000-0000-000000000002"},
+				},
+				&vswitchd.Bridge{
+					UUID: "00000000-0000-0000-0000-000000000002",
+					Name: "br-int",
+					Ports: []string{
+						"00000000-0000-0000-0000-000000000003",
+						"00000000-0000-0000-0000-000000000005",
+					},
+				},
+				&vswitchd.Port{UUID: "00000000-0000-0000-0000-000000000003", Name: "br-int", Interfaces: []string{"00000000-0000-0000-0000-000000000004"}},
+				&vswitchd.Interface{UUID: "00000000-0000-0000-0000-000000000004", Name: "br-int", Ofport: &minusOne},
+				&vswitchd.Port{UUID: "00000000-0000-0000-0000-000000000005", Name: "foo", Interfaces: []string{"00000000-0000-0000-0000-000000000006"}},
+				&vswitchd.Interface{UUID: "00000000-0000-0000-0000-000000000006", Name: "foo", Ofport: &minusOne, ExternalIDs: map[string]string{"sandbox": "sandbox", "iface-id-ver": "pod-uid", "iface-id": "ns_pod"}},
+			})
+			defer ovsCleanup.Cleanup()
+
+			checkForFailedOVSPodPorts(ovsClient)
+
+			_, err := libovsdbops.GetOVSPort(ovsClient, "br-int")
+			Expect(err).NotTo(HaveOccurred())
+			_, err = libovsdbops.GetOVSPort(ovsClient, "foo")
+			Expect(err).To(MatchError(libovsdbclient.ErrNotFound))
 		})
 	})
 
@@ -379,15 +505,13 @@ var _ = Describe("Healthcheck tests", func() {
 			}
 			ovsClient, ovsCleanup := newTestOVSClient(ovsData)
 			DeferCleanup(ovsCleanup.Cleanup)
+			DeferCleanup(libovsdbtest.EmulateVSwitchdConfig(ovsClient))
 
 			originalNetlinkOps := util.GetNetLinkOps()
 			netlinkOpsMock := &utilMocks.NetLinkOps{}
 			util.SetNetLinkOpMockInst(netlinkOpsMock)
 			DeferCleanup(func() { util.SetNetLinkOpMockInst(originalNetlinkOps) })
 			if bridgeExists {
-				execMock.AddFakeCmdsNoOutputNoError([]string{
-					fmt.Sprintf("ovs-vsctl --timeout=15 --if-exists del-port %s %s", bridgeName, ownName),
-				})
 				linkNotFound := errors.New("link not found")
 				netlinkOpsMock.On("LinkByName", ownName).Return(nil, linkNotFound).Once()
 				if ifaceType != "internal" {
@@ -397,7 +521,14 @@ var _ = Describe("Healthcheck tests", func() {
 
 			ncm := &NodeControllerManager{ovsClient: ovsClient}
 			Expect(ncm.syncManagementPorts()).To(Succeed())
-			Expect(execMock.CalledMatchesExpected()).To(BeTrue(), execMock.ErrorDesc)
+			if bridgeExists {
+				_, err := libovsdbops.GetOVSPort(ovsClient, ownName)
+				Expect(err).To(MatchError(libovsdbclient.ErrNotFound))
+				_, err = libovsdbops.GetOVSPort(ovsClient, defaultName)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			_, err := libovsdbops.GetOVSPort(ovsClient, peerName)
+			Expect(err).NotTo(HaveOccurred())
 			netlinkOpsMock.AssertExpectations(GinkgoT())
 		},
 			Entry("internal ports on the default bridge", "", "internal", true),
@@ -435,9 +566,11 @@ var _ = Describe("Healthcheck tests", func() {
 				UplinkClient: uplinkfake.NewSimpleClientset(),
 			}
 			expectUplinkInformers(&factoryMock)
+			ovsClient, ovsCleanup := newTestOVSClient(nil)
+			defer ovsCleanup.Cleanup()
 
 			ncm, err := NewNodeControllerManager(fakeClient, &factoryMock, nil, nil, "worker1", "",
-				&sync.WaitGroup{}, nil, routemanager.NewController(), nil)
+				&sync.WaitGroup{}, nil, routemanager.NewController(), ovsClient)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ncm.vrfManager).NotTo(BeNil())
 			Expect(ncm.ruleManager).To(BeNil())
@@ -494,7 +627,7 @@ var _ = Describe("Healthcheck tests", func() {
 				},
 			}
 			nodeList := []*corev1.Node{node}
-			factoryMock.On("GetNodeForWindows", nodeName).Return(nodeList[0], nil)
+			factoryMock.On("GetNodeForWindows", mock.Anything, nodeName).Return(nodeList[0], nil)
 			factoryMock.On("GetNodes").Return(nodeList, nil)
 			factoryMock.On("UserDefinedNetworkInformer").Return(nil)
 			factoryMock.On("ClusterUserDefinedNetworkInformer").Return(nil)
@@ -512,7 +645,9 @@ var _ = Describe("Healthcheck tests", func() {
 			factoryMock.On("NodeCoreInformer").Return(nodeInformerMock)
 			expectUplinkInformers(&factoryMock)
 
-			ncm, err := NewNodeControllerManager(fakeClient, &factoryMock, nil, nil, nodeName, "", &sync.WaitGroup{}, nil, routeManager, nil)
+			ovsClient, ovsCleanup := newTestOVSClient(nil)
+			defer ovsCleanup.Cleanup()
+			ncm, err := NewNodeControllerManager(fakeClient, &factoryMock, nil, nil, nodeName, "", &sync.WaitGroup{}, nil, routeManager, ovsClient)
 			Expect(err).NotTo(HaveOccurred())
 
 			err = testNS.Do(func(ns.NetNS) error {
@@ -555,10 +690,6 @@ var _ = Describe("Healthcheck tests", func() {
 			staleMgtPort := fmt.Sprintf("%s%d", types.K8sMgmtIntfNamePrefix, staleNetID)
 			fexec := ovntest.NewFakeExec()
 			Expect(util.SetExec(fexec)).To(Succeed())
-			fexec.AddFakeCmdsNoOutputNoError([]string{
-				"ovs-vsctl --timeout=15" +
-					" --if-exists del-port br-int " + staleMgtPort,
-			})
 			factoryMock := factoryMocks.NodeWatchFactory{}
 			netInfo, err := util.ParseNADInfo(nad)
 			mutableNetInfo := util.NewMutableNetInfo(netInfo)
@@ -572,7 +703,7 @@ var _ = Describe("Healthcheck tests", func() {
 				},
 			}
 			nodeList := []*corev1.Node{node}
-			factoryMock.On("GetNodeForWindows", nodeName).Return(nodeList[0], nil)
+			factoryMock.On("GetNodeForWindows", mock.Anything, nodeName).Return(nodeList[0], nil)
 			factoryMock.On("GetNodes").Return(nodeList, nil)
 			factoryMock.On("UserDefinedNetworkInformer").Return(nil)
 			factoryMock.On("ClusterUserDefinedNetworkInformer").Return(nil)
@@ -590,7 +721,9 @@ var _ = Describe("Healthcheck tests", func() {
 			factoryMock.On("NodeCoreInformer").Return(nodeInformerMock)
 			expectUplinkInformers(&factoryMock)
 			Expect(err).NotTo(HaveOccurred())
-			ncm, err := NewNodeControllerManager(fakeClient, &factoryMock, nil, nil, nodeName, "", &sync.WaitGroup{}, nil, routeManager, nil)
+			ovsClient, ovsCleanup := newTestOVSClient(nil)
+			defer ovsCleanup.Cleanup()
+			ncm, err := NewNodeControllerManager(fakeClient, &factoryMock, nil, nil, nodeName, "", &sync.WaitGroup{}, nil, routeManager, ovsClient)
 			Expect(err).NotTo(HaveOccurred())
 
 			err = testNS.Do(func(ns.NetNS) error {

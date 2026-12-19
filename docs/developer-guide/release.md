@@ -45,10 +45,12 @@ Each new release of OVN-Kubernetes is defined with a "version" that represents t
 * See [sample release PR](https://github.com/ovn-kubernetes/ovn-kubernetes/pull/4333) which
   will become the head commit for a given release.
 * Branch will be cut on the day of release once the release PR merges.
-<!--
-TODO: Update reference and uncomment.
-* CI-CD for the release branch will be added to the [GitHub Workflow](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/.github/workflows/test.yml#L6).
--->
+* Create the `backport:release-X.Y` label for the new branch, and delete the
+  label of the release that goes out of support.
+* Mark the release that goes out of support as not maintained anymore in
+  [Information on Past Releases](#information-on-past-releases).
+* Add a row for the new release to the tables in
+  [External requirements](../features/requirements.md).
 
 ### Release Notes
 

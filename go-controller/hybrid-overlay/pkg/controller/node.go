@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"reflect"
@@ -15,6 +16,8 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 
+	libovsdbclient "github.com/ovn-kubernetes/libovsdb/client"
+
 	hotypes "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/hybrid-overlay/pkg/types"
 	houtil "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/hybrid-overlay/pkg/util"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/informer"
@@ -25,10 +28,10 @@ import (
 
 // The nodeController interface is implemented by the os-specific code
 type nodeController interface {
-	AddPod(*corev1.Pod) error
-	DeletePod(*corev1.Pod) error
-	AddNode(*corev1.Node) error
-	DeleteNode(*corev1.Node) error
+	AddPod(context.Context, *corev1.Pod) error
+	DeletePod(context.Context, *corev1.Pod) error
+	AddNode(context.Context, *corev1.Node) error
+	DeleteNode(context.Context, *corev1.Node) error
 	RunFlowSync(<-chan struct{})
 	EnsureHybridOverlayBridge(node *corev1.Node) error
 }
@@ -91,6 +94,7 @@ func podChanged(old, new interface{}) bool {
 // When used by ovnkube-node binary, it prepares the OVN nodes for the HO tunnel.
 // When used by the HO binary, it prepares the windows or SDN (SDN <-> OVN
 // migration) nodes for the HO tunnel. This is flagged by setting isHONode to true.
+// ovsClient is required for OVN nodes and unused for HO nodes.
 
 func NewNode(
 	kube kube.Interface,
@@ -99,30 +103,33 @@ func NewNode(
 	podInformer cache.SharedIndexInformer,
 	eventHandlerCreateFunction informer.EventHandlerCreateFunction,
 	isHONode bool,
+	ovsClient libovsdbclient.Client,
 ) (*Node, error) {
-
+	if !isHONode && ovsClient == nil {
+		return nil, fmt.Errorf("OVS client is required for an OVN node")
+	}
 	nodeLister := listers.NewNodeLister(nodeInformer.GetIndexer())
 	localPodLister := listers.NewPodLister(podInformer.GetIndexer())
 
-	controller, err := newNodeController(kube, nodeName, nodeLister, localPodLister, isHONode)
+	controller, err := newNodeController(kube, nodeName, nodeLister, localPodLister, isHONode, ovsClient)
 	if err != nil {
 		return nil, err
 	}
 	n := &Node{controller: controller}
 	n.nodeEventHandler, err = eventHandlerCreateFunction("node", nodeInformer,
-		func(obj interface{}) error {
+		func(ctx context.Context, obj interface{}) error {
 			node, ok := obj.(*corev1.Node)
 			if !ok {
 				return fmt.Errorf("object is not a node")
 			}
-			return n.controller.AddNode(node)
+			return n.controller.AddNode(ctx, node)
 		},
-		func(obj interface{}) error {
+		func(ctx context.Context, obj interface{}) error {
 			node, ok := obj.(*corev1.Node)
 			if !ok {
 				return fmt.Errorf("object is not a node")
 			}
-			return n.controller.DeleteNode(node)
+			return n.controller.DeleteNode(ctx, node)
 		},
 		nodeChanged,
 	)
@@ -130,7 +137,7 @@ func NewNode(
 		return nil, err
 	}
 	n.podEventHandler, err = eventHandlerCreateFunction("pod", podInformer,
-		func(obj interface{}) error {
+		func(ctx context.Context, obj interface{}) error {
 			pod, ok := obj.(*corev1.Pod)
 			if !ok {
 				return fmt.Errorf("object is not a pod")
@@ -138,14 +145,14 @@ func NewNode(
 			if pod.Spec.NodeName != nodeName {
 				return nil
 			}
-			return n.controller.AddPod(pod)
+			return n.controller.AddPod(ctx, pod)
 		},
-		func(obj interface{}) error {
+		func(ctx context.Context, obj interface{}) error {
 			pod, ok := obj.(*corev1.Pod)
 			if !ok {
 				return fmt.Errorf("object is not a pod")
 			}
-			return n.controller.DeletePod(pod)
+			return n.controller.DeletePod(ctx, pod)
 		},
 		podChanged,
 	)

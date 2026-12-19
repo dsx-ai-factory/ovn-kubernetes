@@ -205,7 +205,7 @@ func newDefaultNetworkControllerCommon(
 	}
 
 	zoneICHandler := zoneic.NewZoneInterconnectHandler(defaultNetInfo, cnci.nbClient, cnci.sbClient, cnci.watchFactory)
-	zoneChassisHandler := zoneic.NewZoneChassisHandler(cnci.sbClient)
+	zoneChassisHandler := zoneic.NewZoneChassisHandler(cnci.sbClient, cnci.nodeName, cnci.watchFactory.GetNodesByChassisID, cnci.client.CoreV1().Nodes().Get)
 	apbExternalRouteController, err := apbroutecontroller.NewExternalMasterController(
 		cnci.kube.APBRouteClient,
 		defaultStopChan,
@@ -642,6 +642,12 @@ func (oc *DefaultNetworkController) init(_ context.Context) error {
 		klog.Errorf("Failed to setup master (%v)", err)
 		return err
 	}
+
+	if oc.Transport() != types.NetworkTransportNoOverlay {
+		if err := oc.zoneICHandler.EnsureTransitSwitch(); err != nil {
+			return fmt.Errorf("failed to create transit switch for the default network: %w", err)
+		}
+	}
 	// Sync external gateway routes. External gateway are set via Admin Policy Based External Route CRs.
 	// So execute an individual sync method at startup to cleanup any difference
 	klog.V(4).Info("Cleaning External Gateway ECMP routes")
@@ -944,7 +950,8 @@ func (h *defaultNetworkControllerEventHandler) GetInternalCacheEntry(obj interfa
 	switch h.objType {
 	case factory.PodType:
 		pod := obj.(*corev1.Pod)
-		return h.oc.getPortInfo(pod)
+		// Avoid typed-nil applied state.
+		return h.oc.GetPodState(pod)
 	default:
 		return nil
 	}
@@ -1043,7 +1050,7 @@ func (h *defaultNetworkControllerEventHandler) AddResource(ctx context.Context, 
 		}
 		ctx = tracing.ContextWithOperation(ctx, tracing.OperationAdd)
 		ctx = tracing.ContextWithRetryLoop(ctx, fromRetryLoop)
-		return h.oc.reconcilePod(ctx, nil, pod, false)
+		return h.oc.ReconcilePod(ctx, nil, pod, nil, fromRetryLoop)
 
 	case factory.EgressIPType:
 		eIP := obj.(*egressipv1.EgressIP)
@@ -1109,7 +1116,7 @@ func (h *defaultNetworkControllerEventHandler) AddResource(ctx context.Context, 
 		if !ok {
 			return fmt.Errorf("could not cast %T object to *corev1.Namespace", obj)
 		}
-		return h.oc.AddNamespace(ns)
+		return h.oc.AddNamespace(ctx, ns)
 
 	default:
 		return h.oc.AddResourceCommon(h.objType, obj)
@@ -1128,7 +1135,7 @@ func (h *defaultNetworkControllerEventHandler) UpdateResource(ctx context.Contex
 
 		ctx = tracing.ContextWithOperation(ctx, tracing.OperationUpdate)
 		ctx = tracing.ContextWithRetryLoop(ctx, inRetryCache)
-		return h.oc.reconcilePod(ctx, oldPod, newPod, inRetryCache)
+		return h.oc.ReconcilePod(ctx, oldPod, newPod, nil, inRetryCache)
 
 	case factory.EgressIPType:
 		oldEIP := oldObj.(*egressipv1.EgressIP)
@@ -1201,14 +1208,9 @@ func (h *defaultNetworkControllerEventHandler) UpdateResource(ctx context.Contex
 func (h *defaultNetworkControllerEventHandler) DeleteResource(ctx context.Context, obj, cachedObj interface{}) error {
 	switch h.objType {
 	case factory.PodType:
-		var portInfo *lpInfo
 		pod := obj.(*corev1.Pod)
-
-		if cachedObj != nil {
-			portInfo = cachedObj.(*lpInfo)
-		}
 		ctx = tracing.ContextWithOperation(ctx, tracing.OperationDelete)
-		return h.oc.deletePod(ctx, pod, portInfo)
+		return h.oc.ReconcilePod(ctx, pod, nil, cachedObj, false)
 
 	case factory.EgressIPType:
 		eIP := obj.(*egressipv1.EgressIP)

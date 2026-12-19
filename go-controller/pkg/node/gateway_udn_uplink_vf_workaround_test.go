@@ -62,11 +62,11 @@ func TestUplinkVFRecoveryBeforeGatewayResolution(t *testing.T) {
 			ops.On("LinkSetUp", link).Run(func(mock.Arguments) { link.Flags |= net.FlagUp }).Return(nil).Once()
 
 			// This must raise the VF even though MAC/IP discovery has not completed.
-			if _, _, err := gw.reconcileUplinkConfiguration(); err == nil || !strings.Contains(err.Error(), "after bringing interface eth0 up") {
+			if _, _, err := gw.reconcileUplinkConfiguration(t.Context()); err == nil || !strings.Contains(err.Error(), "after bringing interface eth0 up") {
 				t.Fatalf("expected recovery before gateway resolution, got %v", err)
 			}
 			for range 2 {
-				if _, _, err := gw.reconcileUplinkConfiguration(); err == nil || !strings.Contains(err.Error(), "failed to parse UplinkState MAC") {
+				if _, _, err := gw.reconcileUplinkConfiguration(t.Context()); err == nil || !strings.Contains(err.Error(), "failed to parse UplinkState MAC") {
 					t.Fatalf("expected retry waiting for discovery, got %v", err)
 				}
 			}
@@ -84,7 +84,7 @@ func TestUplinkVFRecoveryBeforeGatewayResolution(t *testing.T) {
 				t.Fatal(err)
 			}
 			missing := ops.On("AddrList", link, 0).Return([]netlink.Addr{}, nil).Once().NotBefore(withdrawal)
-			if _, _, err := gw.reconcileUplinkConfiguration(); err == nil || !strings.Contains(err.Error(), "waiting for Uplink uplink1 host addresses") {
+			if _, _, err := gw.reconcileUplinkConfiguration(t.Context()); err == nil || !strings.Contains(err.Error(), "waiting for Uplink uplink1 host addresses") {
 				t.Fatalf("expected to wait for live configuration, got %v", err)
 			}
 			addresses := []netlink.Addr{}
@@ -100,7 +100,7 @@ func TestUplinkVFRecoveryBeforeGatewayResolution(t *testing.T) {
 			// state passes resolution without needing OVS or a privileged namespace.
 			programming := errors.New("reached gateway programming")
 			nodeLister.On("Get", "node-a").Return(nil, programming).Once()
-			if _, _, err := gw.reconcileUplinkConfiguration(); err == nil || !strings.Contains(err.Error(), programming.Error()) {
+			if _, _, err := gw.reconcileUplinkConfiguration(t.Context()); err == nil || !strings.Contains(err.Error(), programming.Error()) {
 				t.Fatalf("expected recovered state to reach programming, got %v", err)
 			}
 			ops.AssertNumberOfCalls(t, "LinkSetUp", 1)
@@ -187,7 +187,7 @@ func TestUplinkVFRecoveryAfterGatewayReplacement(t *testing.T) {
 	ops.On("LinkByName", mock.MatchedBy(func(name string) bool { return name != "eth0" && name != "breth0" })).Run(func(mock.Arguments) { link.MasterIndex = 0 }).Return(nil, notFound).Once()
 	ops.On("IsLinkNotFoundError", notFound).Return(true).Once()
 	ops.On("LinkSetDown", link).Run(func(mock.Arguments) { link.Flags &^= net.FlagUp }).Return(nil).Once()
-	if _, _, err := gw.reconcileUplinkConfiguration(); err == nil || !strings.Contains(err.Error(), "after gateway teardown") {
+	if _, _, err := gw.reconcileUplinkConfiguration(t.Context()); err == nil || !strings.Contains(err.Error(), "after gateway teardown") {
 		t.Fatalf("expected replacement to defer rebuilding after teardown, got %v", err)
 	}
 	if gw.uplinkGatewayCleanupRequired {
@@ -200,7 +200,7 @@ func TestUplinkVFRecoveryAfterGatewayReplacement(t *testing.T) {
 	ops.On("AddrList", link, 0).Return([]netlink.Addr{}, nil).Once()
 	ops.On("RouteListFiltered", netlink.FAMILY_ALL, &netlink.Route{Table: unix.RT_TABLE_MAIN}, uint64(netlink.RT_FILTER_TABLE)).Return([]netlink.Route{}, nil).Once()
 	ops.On("LinkSetUp", link).Run(func(mock.Arguments) { link.Flags |= net.FlagUp }).Return(nil).Once()
-	if _, _, err := gw.reconcileUplinkConfiguration(); err == nil || !strings.Contains(err.Error(), "after bringing interface eth0 up") {
+	if _, _, err := gw.reconcileUplinkConfiguration(t.Context()); err == nil || !strings.Contains(err.Error(), "after bringing interface eth0 up") {
 		t.Fatalf("expected replacement to recover VF before using cached state, got %v", err)
 	}
 	if gw.uplinkGatewayCleanupRequired {

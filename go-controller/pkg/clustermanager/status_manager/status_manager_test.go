@@ -12,7 +12,6 @@ import (
 	cnitypes "github.com/containernetworking/cni/pkg/types"
 
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -243,7 +242,7 @@ func newNetworkQoS(namespace string) *networkqosapi.NetworkQoS {
 					Classifier: networkqosapi.Classifier{
 						To: []networkqosapi.Destination{
 							{
-								IPBlock: &networkingv1.IPBlock{
+								IPBlock: &networkqosapi.IPBlock{
 									CIDR: "1.2.3.4/32",
 								},
 							},
@@ -277,7 +276,7 @@ func checkNQStatusEventually(networkQoS *networkqosapi.NetworkQoS, expectFailure
 		} else if expectEmpty {
 			return eq.Status.Status == ""
 		} else {
-			return strings.Contains(eq.Status.Status, "applied")
+			return eq.Status.Status == "NetworkQoS Destinations applied"
 		}
 	}).Should(BeTrue(), fmt.Sprintf("expected network QoS status with expectFailure=%v expectEmpty=%v", expectFailure, expectEmpty))
 }
@@ -491,7 +490,7 @@ var _ = Describe("Cluster Manager Status Manager", func() {
 		config.OVNKubernetesFeature.EnableAdminNetworkPolicy = true
 		zones := sets.New("zone1", "zone2")
 		start(zones)
-		statusManager.onZoneUpdate(sets.New("zone1", "zone2", "zone3")) // add
+		statusManager.onZoneUpdate(context.Background(), sets.New("zone1", "zone2", "zone3")) // add
 		// the actual status update for zones is done in ovnkube-controller but here we just want to
 		// check if a zone delete at least triggers the API List calls which means we are triggering
 		// the SSA logic to delete/clear that status. Real cleanup cannot be tested since fakeClient
@@ -528,7 +527,7 @@ var _ = Describe("Cluster Manager Status Manager", func() {
 			klog.Infof("Got an patch spec action for %v", patch.GetResource())
 			return false, nil, nil
 		})
-		statusManager.onZoneUpdate(sets.New("zone1")) // delete "zone2", "zone3"
+		statusManager.onZoneUpdate(context.Background(), sets.New("zone1")) // delete "zone2", "zone3"
 		// ensure list was called only once for each resource even if multiple zones are deleted
 		Eventually(func() uint32 {
 			return atomic.LoadUint32(&anpsWereListed)
@@ -601,7 +600,7 @@ var _ = Describe("Cluster Manager Status Manager", func() {
 
 		// Simulate deleting zone2 (now zones = {zone1})
 		// This will trigger message-based cleanup because len(messages)=2 > zones.Len()=1
-		statusManager.onZoneUpdate(sets.New("zone1"))
+		statusManager.onZoneUpdate(context.Background(), sets.New("zone1"))
 
 		// Verify cleanup was called for the deleted zone
 		// NOTE: Due to fake client limitations (doesn't support SSA), cleanup may be called
@@ -775,6 +774,40 @@ var _ = Describe("Cluster Manager Status Manager", func() {
 		}, fakeClient)
 		checkNQStatusEventually(networkQoS, false, false, fakeClient)
 
+	})
+
+	It("reports a NetworkQoS as not applied while a zone is not ready", func() {
+		config.OVNKubernetesFeature.EnableNetworkQoS = true
+		zones := sets.New[string]("zone1", "zone2")
+		namespace1 := util.NewNamespace(namespace1Name)
+		networkQoS := newNetworkQoS(namespace1.Name)
+		start(zones, namespace1, networkQoS)
+		ready := func(zone string) metav1.Condition {
+			return metav1.Condition{
+				Type:    "Ready-In-Zone-" + zone,
+				Status:  metav1.ConditionTrue,
+				Reason:  "SetupSucceeded",
+				Message: "NetworkQoS Destinations applied",
+			}
+		}
+
+		By("one zone rejecting the NetworkQoS")
+		updateNetworkQoSStatus(networkQoS, &networkqosapi.Status{
+			Conditions: []metav1.Condition{ready("zone1"), {
+				Type:    "Ready-In-Zone-zone2",
+				Status:  metav1.ConditionFalse,
+				Reason:  "SetupFailed",
+				Message: "failed to parse source pod selector",
+			}},
+		}, fakeClient)
+		checkNQStatusEventually(networkQoS, true, false, fakeClient)
+
+		By("the zone programming the NetworkQoS again")
+		updateNetworkQoSStatus(networkQoS, &networkqosapi.Status{
+			Status:     types.NetworkQoSErrorMsg,
+			Conditions: []metav1.Condition{ready("zone1"), ready("zone2")},
+		}, fakeClient)
+		checkNQStatusEventually(networkQoS, false, false, fakeClient)
 	})
 
 	It("cleans up stale zone managedFields during startup", func() {

@@ -139,6 +139,7 @@ func TestCNIServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create watch factory: %v", err)
 	}
+	t.Cleanup(wf.Shutdown)
 	if err := wf.Start(); err != nil {
 		t.Fatalf("failed to start watch factory: %v", err)
 	}
@@ -158,6 +159,8 @@ func TestCNIServer(t *testing.T) {
 	}
 	// setup mock operations for the sriovnetops
 	mockSriovnetOps := new(util_mocks.SriovnetOps)
+	previous := util.GetSriovnetOps()
+	t.Cleanup(func() { util.SetSriovnetOpsInst(previous) })
 	util.SetSriovnetOpsInst(mockSriovnetOps)
 	mockSriovnetOps.On("IsVfPciVfioBound", "").Return(false)
 
@@ -468,6 +471,7 @@ func TestCNIServerStatusNotReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create watch factory: %v", err)
 	}
+	t.Cleanup(wf.Shutdown)
 	if err := wf.Start(); err != nil {
 		t.Fatalf("failed to start watch factory: %v", err)
 	}
@@ -557,6 +561,7 @@ func TestNewCNIServerRequiresOVSClientInPrivilegedMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create watch factory: %v", err)
 	}
+	t.Cleanup(wf.Shutdown)
 
 	tests := []struct {
 		name             string

@@ -6,6 +6,7 @@ package cni
 
 import (
 	"context"
+	"embed"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -17,6 +18,7 @@ import (
 	cnitypes "github.com/containernetworking/cni/pkg/types"
 	current "github.com/containernetworking/cni/pkg/types/100"
 	"github.com/containernetworking/plugins/pkg/ns"
+	"github.com/containernetworking/plugins/pkg/testutils"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/k8snetworkplumbingwg/sriovnet"
@@ -30,23 +32,95 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ktypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
-	"k8s.io/client-go/kubernetes/fake"
 	corev1listers "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/tools/cache"
-	kexec "k8s.io/utils/exec"
 
 	ovncnitypes "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/cni/types"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/config"
+	ovsops "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/libovsdb/ops"
 	ovntest "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/testing"
+	libovsdbtest "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/testing/libovsdb"
 	cni_type_mocks "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/testing/mocks/github.com/containernetworking/cni/pkg/types"
 	cni_ns_mocks "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/testing/mocks/github.com/containernetworking/plugins/pkg/ns"
 	netlink_mocks "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/testing/mocks/github.com/vishvananda/netlink"
-	v1mocks "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/testing/mocks/k8s.io/client-go/listers/core/v1"
-	mock_k8s_io_utils_exec "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/testing/mocks/k8s.io/utils/exec"
 	ovntypes "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/types"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/util"
 	util_mocks "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/util/mocks"
+	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/vswitchd"
 )
+
+// TestDPUCleanupMissingNamespace keeps repeated DEL requests safe after sandbox teardown.
+func TestDPUCleanupMissingNamespace(t *testing.T) {
+	for _, netnsPath := range []string{"", t.TempDir() + "/already-removed"} {
+		t.Run(netnsPath, func(t *testing.T) {
+			pr := &PodRequest{
+				ctx:          t.Context(),
+				PodNamespace: "namespace", PodName: "pod", SandboxID: "old-sandbox", IfName: "eth0", Netns: netnsPath,
+				CNIConf: &ovncnitypes.NetConf{DeviceID: "0000:05:00.4"},
+			}
+			err := (&defaultPodRequestInterfaceOps{}).UnconfigureInterface(pr, nil, &PodInterfaceInfo{IsDPUHostMode: true}, nil, nil)
+			require.NoError(t, err, "an already-removed DPU sandbox needs no further interface cleanup")
+		})
+	}
+}
+
+func TestDPUSecondaryCleanupRetriesRenamedDevice(t *testing.T) {
+	if ovntest.NoRoot() {
+		t.Skip("test requires network namespace privileges")
+	}
+	netns, err := testutils.NewNS()
+	require.NoError(t, err, "create the sandbox namespace")
+	t.Cleanup(func() {
+		require.NoError(t, netns.Close())
+		require.NoError(t, testutils.UnmountNS(netns))
+	})
+	pr := &PodRequest{
+		ctx:          t.Context(),
+		PodNamespace: "namespace", PodName: "pod", SandboxID: "old-sandbox", IfName: "net1", Netns: netns.Path(),
+		netName: "secondary", CNIConf: &ovncnitypes.NetConf{DeviceID: "eth0-5"},
+	}
+	info := &PodInterfaceInfo{IsDPUHostMode: true, IsSimulatedDPU: true, NetdevName: pr.CNIConf.DeviceID}
+	link := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: pr.IfName, Index: 4}}
+	inSandbox := true
+	moveAttempts := 0
+	netlinkOps := new(util_mocks.NetLinkOps)
+	original := util.GetNetLinkOps()
+	util.SetNetLinkOpMockInst(netlinkOps)
+	t.Cleanup(func() { util.SetNetLinkOpMockInst(original) })
+	netlinkOps.On("LinkByName", mock.Anything).Return(func(name string) (netlink.Link, error) {
+		if inSandbox && name == link.Name {
+			return link, nil
+		}
+		return nil, netlink.LinkNotFoundError{}
+	})
+	netlinkOps.On("IsLinkNotFoundError", mock.Anything).Return(func(err error) bool {
+		_, missing := err.(netlink.LinkNotFoundError)
+		return missing
+	})
+	netlinkOps.On("LinkSetDown", link).Return(nil)
+	netlinkOps.On("LinkSetMTU", link, config.DefaultVFMTU).Return(nil).Twice()
+	netlinkOps.On("LinkSetName", link, info.NetdevName).Run(func(mock.Arguments) {
+		link.Name = info.NetdevName
+	}).Return(nil).Once()
+	netlinkOps.On("LinkSetNsFd", link, mock.Anything).Return(func(netlink.Link, int) error {
+		moveAttempts++
+		if moveAttempts == 1 {
+			return fmt.Errorf("injected namespace move failure")
+		}
+		inSandbox = false
+		return nil
+	})
+	cleanup := &defaultPodRequestInterfaceOps{}
+	require.ErrorContains(t, cleanup.UnconfigureInterface(pr, nil, info, nil, nil), "injected namespace move failure")
+	require.Equal(t, info.NetdevName, link.Name, "the failed DEL already renamed the device")
+	require.True(t, inSandbox, "the failed move must leave the device in the sandbox")
+	require.NoError(t, cleanup.UnconfigureInterface(pr, nil, info, nil, nil), "retry must find the renamed device")
+	require.False(t, inSandbox, "a successful retry must return the device to the host")
+	require.NoError(t, cleanup.UnconfigureInterface(pr, nil, info, nil, nil), "another DEL after cleanup must be a no-op")
+	require.Equal(t, 2, moveAttempts, "do not move an already-returned device again")
+	netlinkOps.AssertNotCalled(t, "LinkList")
+	netlinkOps.AssertExpectations(t)
+}
 
 func TestRenameLink(t *testing.T) {
 	mockNetLinkOps := new(util_mocks.NetLinkOps)
@@ -557,8 +631,6 @@ func TestSetupSriovInterface(t *testing.T) {
 	mockSriovnetOps := new(util_mocks.SriovnetOps)
 	mockNS := new(cni_ns_mocks.NetNS)
 	mockLink := new(netlink_mocks.Link)
-	mockKexecIface := new(mock_k8s_io_utils_exec.Interface)
-	mockCmd := new(mock_k8s_io_utils_exec.Cmd)
 	// below sets the `netLinkOps` in util/net_linux.go to a mock instance for purpose of unit tests execution
 	origNetLinkOps := util.GetNetLinkOps()
 	origSriovnetOps := util.GetSriovnetOps()
@@ -600,9 +672,6 @@ func TestSetupSriovInterface(t *testing.T) {
 		netLinkOpsMockHelper []ovntest.TestifyMockHelper
 		sriovOpsMockHelper   []ovntest.TestifyMockHelper
 		linkMockHelper       []ovntest.TestifyMockHelper
-		onRetArgsKexecIface  []ovntest.TestifyMockHelper
-		onRetArgsCmdList     []ovntest.TestifyMockHelper
-		runnerInstance       kexec.Interface
 	}{
 		{
 			desc:         "test code path when LinkSetAlias() returns error",
@@ -620,7 +689,6 @@ func TestSetupSriovInterface(t *testing.T) {
 				{OnCallMethodName: "LinkByName", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{mockLink, nil}},
 				{OnCallMethodName: "LinkSetAlias", OnCallMethodArgType: []string{"*mocks.Link", "string"}, RetArgList: []interface{}{fmt.Errorf("mock error")}},
 			},
-			runnerInstance: mockKexecIface,
 		},
 		{
 			desc:         "test code path when moveIfToNetns() returns error",
@@ -639,7 +707,6 @@ func TestSetupSriovInterface(t *testing.T) {
 				{OnCallMethodName: "LinkSetAlias", OnCallMethodArgType: []string{"*mocks.Link", "string"}, RetArgList: []interface{}{nil}},
 				{OnCallMethodName: "LinkByName", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{nil, fmt.Errorf("mock error")}},
 			},
-			runnerInstance: mockKexecIface,
 		},
 		{
 			desc:         "test code path when Do() returns error",
@@ -665,7 +732,6 @@ func TestSetupSriovInterface(t *testing.T) {
 				// The below mock call is for the netns.Do() invocation
 				{OnCallMethodName: "Do", OnCallMethodArgType: []string{"func(ns.NetNS) error"}, RetArgList: []interface{}{fmt.Errorf("mock error")}},
 			},
-			runnerInstance: mockKexecIface,
 		},
 		{
 			desc:         "test code path when GetUplinkRepresentor() returns error",
@@ -676,9 +742,8 @@ func TestSetupSriovInterface(t *testing.T) {
 				PodAnnotation: util.PodAnnotation{},
 				NetdevName:    "en01",
 			},
-			inpPCIAddrs:    "0000:03:00.1",
-			errExp:         true,
-			runnerInstance: mockKexecIface,
+			inpPCIAddrs: "0000:03:00.1",
+			errExp:      true,
 			sriovOpsMockHelper: []ovntest.TestifyMockHelper{
 				{OnCallMethodName: "GetUplinkRepresentor", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{"", fmt.Errorf("mock error")}},
 			},
@@ -704,9 +769,8 @@ func TestSetupSriovInterface(t *testing.T) {
 				PodAnnotation: util.PodAnnotation{},
 				NetdevName:    "en01",
 			},
-			inpPCIAddrs:    "0000:03:00.1",
-			errExp:         true,
-			runnerInstance: mockKexecIface,
+			inpPCIAddrs: "0000:03:00.1",
+			errExp:      true,
 			sriovOpsMockHelper: []ovntest.TestifyMockHelper{
 				{OnCallMethodName: "GetUplinkRepresentor", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{"testlinkrepresentor", nil}},
 				{OnCallMethodName: "GetVfIndexByPciAddress", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{-1, fmt.Errorf("mock error")}},
@@ -733,9 +797,8 @@ func TestSetupSriovInterface(t *testing.T) {
 				PodAnnotation: util.PodAnnotation{},
 				NetdevName:    "en01",
 			},
-			inpPCIAddrs:    "0000:03:00.1",
-			errExp:         true,
-			runnerInstance: mockKexecIface,
+			inpPCIAddrs: "0000:03:00.1",
+			errExp:      true,
 			sriovOpsMockHelper: []ovntest.TestifyMockHelper{
 				{OnCallMethodName: "GetUplinkRepresentor", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{"testlinkrepresentor", nil}},
 				{OnCallMethodName: "GetVfIndexByPciAddress", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{0, nil}},
@@ -844,7 +907,6 @@ func TestSetupSriovInterface(t *testing.T) {
 			inpPCIAddrs:        "0000:03:00.1",
 			errExp:             false,
 			sriovOpsMockHelper: []ovntest.TestifyMockHelper{},
-			runnerInstance:     mockKexecIface,
 			netLinkOpsMockHelper: []ovntest.TestifyMockHelper{
 				{OnCallMethodName: "LinkByName", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{mockLink, nil}},
 				{OnCallMethodName: "LinkSetAlias", OnCallMethodArgType: []string{"*mocks.Link", "string"}, RetArgList: []interface{}{nil}},
@@ -1207,10 +1269,6 @@ func TestSetupSriovInterface(t *testing.T) {
 			ovntest.ProcessMockFnList(&mockNS.Mock, tc.nsMockHelper)
 			ovntest.ProcessMockFnList(&mockSriovnetOps.Mock, tc.sriovOpsMockHelper)
 			ovntest.ProcessMockFnList(&mockLink.Mock, tc.linkMockHelper)
-			ovntest.ProcessMockFnList(&mockKexecIface.Mock, tc.onRetArgsKexecIface)
-			ovntest.ProcessMockFnList(&mockCmd.Mock, tc.onRetArgsCmdList)
-
-			runner = tc.runnerInstance
 
 			netNsDoError = nil
 			hostIface, contIface, err := setupSriovInterface(tc.inpNetNS, tc.inpContID, tc.inpIfaceName, tc.inpPodIfaceInfo, tc.inpPCIAddrs, false)
@@ -1229,8 +1287,6 @@ func TestSetupSriovInterface(t *testing.T) {
 			mockNS.AssertExpectations(t)
 			mockSriovnetOps.AssertExpectations(t)
 			mockLink.AssertExpectations(t)
-			mockCmd.AssertExpectations(t)
-			mockKexecIface.AssertExpectations(t)
 		})
 	}
 }
@@ -1329,15 +1385,8 @@ func TestPodRequest_deletePodConntrack(t *testing.T) {
 	}
 }
 
-func readFile(tb testing.TB, filename string) []byte {
-	tb.Helper()
-
-	data, err := os.ReadFile(filename)
-	if err != nil {
-		tb.Fatalf("failed to read input yaml file: %v", err)
-	}
-	return data
-}
+//go:embed testdata/dan-one-network.json testdata/dan-two-network.json
+var danConfigFixtures embed.FS
 
 func TestPodRequest_generateDanConfig(t *testing.T) {
 
@@ -1464,14 +1513,16 @@ func TestPodRequest_generateDanConfig(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 
-			expected := readFile(t, fmt.Sprintf("testdata/%s.json", tc.name))
+			expected, err := danConfigFixtures.ReadFile("testdata/" + tc.name + ".json")
+			require.NoError(t, err)
 			for _, r := range tc.requests {
 				err := r.podRequest.generateDanConfig(r.ifInfo, r.podRequest.CNIConf.DeviceID)
 				require.NoError(t, err)
 			}
 
 			danConfig := getDanConfigPath(config.Default.KataDanConfDir, tc.requests[0].podRequest.SandboxID)
-			actual := readFile(t, danConfig)
+			actual, err := os.ReadFile(danConfig)
+			require.NoError(t, err)
 
 			if diff := cmp.Diff(string(expected), string(actual),
 				cmpopts.AcyclicTransformer("multiline", func(s string) []string {
@@ -1845,7 +1896,6 @@ func TestPodRequest_deletePodConntrackLiveMigration(t *testing.T) {
 }
 
 func TestConfigureOVS(t *testing.T) {
-	var numOfIngress uint
 	mockLink := new(netlink_mocks.Link)
 	mockNetLinkOps := new(util_mocks.NetLinkOps)
 	mockSriovnetOps := new(util_mocks.SriovnetOps)
@@ -1865,7 +1915,6 @@ func TestConfigureOVS(t *testing.T) {
 	ipnet.IP = ip
 	sandboxID := "deadbeef"
 	ovnPfEncapIpMapping := "enp1s0f0:10.0.0.1,enp193s0f0:10.0.0.193,enp197s0f0:10.0.0.197"
-	numOfIngress = 1
 
 	tests := []struct {
 		desc                  string
@@ -1876,7 +1925,6 @@ func TestConfigureOVS(t *testing.T) {
 		ovnPfEncapIpMapping   string
 		errMatch              error
 		pfEncapIp             string
-		execMock              *ovntest.FakeExec
 		sriovnetOpsMockHelper []ovntest.TestifyMockHelper
 		netLinkOpsMockHelper  []ovntest.TestifyMockHelper
 	}{
@@ -1897,7 +1945,6 @@ func TestConfigureOVS(t *testing.T) {
 			ovnPfEncapIpMapping: ovnPfEncapIpMapping,
 			errMatch:            nil,
 			pfEncapIp:           "10.0.0.1",
-			execMock:            ovntest.NewFakeExec(),
 			sriovnetOpsMockHelper: []ovntest.TestifyMockHelper{
 				{OnCallMethodName: "GetUplinkRepresentor", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{"enp1s0f0", nil}},
 			},
@@ -1905,7 +1952,6 @@ func TestConfigureOVS(t *testing.T) {
 				{OnCallMethodName: "LinkByName", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{mockLink, nil}},
 				{OnCallMethodName: "LinkSetMTU", OnCallMethodArgType: []string{"*mocks.Link", "int"}, RetArgList: []interface{}{nil}},
 				{OnCallMethodName: "LinkSetUp", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{nil}},
-				{OnCallMethodName: "CountIngressFilters", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{numOfIngress, nil}},
 			},
 		},
 		{
@@ -1925,7 +1971,6 @@ func TestConfigureOVS(t *testing.T) {
 			ovnPfEncapIpMapping: ovnPfEncapIpMapping,
 			errMatch:            nil,
 			pfEncapIp:           "",
-			execMock:            ovntest.NewFakeExec(),
 			sriovnetOpsMockHelper: []ovntest.TestifyMockHelper{
 				{OnCallMethodName: "GetUplinkRepresentor", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{"enp999s0f0", nil}},
 			},
@@ -1933,7 +1978,6 @@ func TestConfigureOVS(t *testing.T) {
 				{OnCallMethodName: "LinkByName", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{mockLink, nil}},
 				{OnCallMethodName: "LinkSetMTU", OnCallMethodArgType: []string{"*mocks.Link", "int"}, RetArgList: []interface{}{nil}},
 				{OnCallMethodName: "LinkSetUp", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{nil}},
-				{OnCallMethodName: "CountIngressFilters", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{numOfIngress, nil}},
 			},
 		},
 		{
@@ -1953,13 +1997,11 @@ func TestConfigureOVS(t *testing.T) {
 			ovnPfEncapIpMapping:   "", // no external_ids:ovn-pf-encap-ip-mapping config
 			errMatch:              nil,
 			pfEncapIp:             "", // ovs port added without encap-ip
-			execMock:              ovntest.NewFakeExec(),
 			sriovnetOpsMockHelper: []ovntest.TestifyMockHelper{},
 			netLinkOpsMockHelper: []ovntest.TestifyMockHelper{
 				{OnCallMethodName: "LinkByName", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{mockLink, nil}},
 				{OnCallMethodName: "LinkSetMTU", OnCallMethodArgType: []string{"*mocks.Link", "int"}, RetArgList: []interface{}{nil}},
 				{OnCallMethodName: "LinkSetUp", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{nil}},
-				{OnCallMethodName: "CountIngressFilters", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{numOfIngress, nil}},
 			},
 		},
 		{
@@ -1979,7 +2021,6 @@ func TestConfigureOVS(t *testing.T) {
 			ovnPfEncapIpMapping: ovnPfEncapIpMapping,
 			errMatch:            nil,
 			pfEncapIp:           "", // ovs port added without encap-ip
-			execMock:            ovntest.NewFakeExec(),
 			sriovnetOpsMockHelper: []ovntest.TestifyMockHelper{
 				{
 					OnCallMethodName:    "GetUplinkRepresentor",
@@ -1991,7 +2032,6 @@ func TestConfigureOVS(t *testing.T) {
 				{OnCallMethodName: "LinkByName", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{mockLink, nil}},
 				{OnCallMethodName: "LinkSetMTU", OnCallMethodArgType: []string{"*mocks.Link", "int"}, RetArgList: []interface{}{nil}},
 				{OnCallMethodName: "LinkSetUp", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{nil}},
-				{OnCallMethodName: "CountIngressFilters", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{numOfIngress, nil}},
 			},
 		},
 		{
@@ -2011,7 +2051,6 @@ func TestConfigureOVS(t *testing.T) {
 			ovnPfEncapIpMapping: ovnPfEncapIpMapping,
 			errMatch:            fmt.Errorf("failed to find interface"),
 			pfEncapIp:           "10.0.0.1",
-			execMock:            ovntest.NewFakeExec(),
 			sriovnetOpsMockHelper: []ovntest.TestifyMockHelper{
 				{OnCallMethodName: "GetUplinkRepresentor", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{"enp1s0f0", nil}},
 			},
@@ -2036,13 +2075,11 @@ func TestConfigureOVS(t *testing.T) {
 			ovnPfEncapIpMapping: ovnPfEncapIpMapping,
 			errMatch:            fmt.Errorf("failed to set MTU on"),
 			pfEncapIp:           "10.0.0.1",
-			execMock:            ovntest.NewFakeExec(),
 			sriovnetOpsMockHelper: []ovntest.TestifyMockHelper{
 				{OnCallMethodName: "GetUplinkRepresentor", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{"enp1s0f0", nil}},
 			},
 			netLinkOpsMockHelper: []ovntest.TestifyMockHelper{
 				{OnCallMethodName: "LinkByName", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{mockLink, nil}},
-				{OnCallMethodName: "CountIngressFilters", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{numOfIngress, nil}},
 				{OnCallMethodName: "LinkSetMTU", OnCallMethodArgType: []string{"*mocks.Link", "int"}, RetArgList: []interface{}{fmt.Errorf("mock error")}},
 			},
 		},
@@ -2063,13 +2100,11 @@ func TestConfigureOVS(t *testing.T) {
 			ovnPfEncapIpMapping: ovnPfEncapIpMapping,
 			errMatch:            fmt.Errorf("failed to set link UP on"),
 			pfEncapIp:           "10.0.0.1",
-			execMock:            ovntest.NewFakeExec(),
 			sriovnetOpsMockHelper: []ovntest.TestifyMockHelper{
 				{OnCallMethodName: "GetUplinkRepresentor", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{"enp1s0f0", nil}},
 			},
 			netLinkOpsMockHelper: []ovntest.TestifyMockHelper{
 				{OnCallMethodName: "LinkByName", OnCallMethodArgType: []string{"string"}, RetArgList: []interface{}{mockLink, nil}},
-				{OnCallMethodName: "CountIngressFilters", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{numOfIngress, nil}},
 				{OnCallMethodName: "LinkSetMTU", OnCallMethodArgType: []string{"*mocks.Link", "int"}, RetArgList: []interface{}{nil}},
 				{OnCallMethodName: "LinkSetUp", OnCallMethodArgType: []string{"*mocks.Link"}, RetArgList: []interface{}{fmt.Errorf("mock error")}},
 			},
@@ -2082,236 +2117,45 @@ func TestConfigureOVS(t *testing.T) {
 			ovntest.ProcessMockFnList(&mockNetLinkOps.Mock, tc.netLinkOpsMockHelper)
 			ovntest.ProcessMockFnList(&mockSriovnetOps.Mock, tc.sriovnetOpsMockHelper)
 
-			err := util.SetExec(tc.execMock)
-			require.NoError(t, err)
-			err = SetExec(tc.execMock)
-			require.NoError(t, err)
-
-			tc.execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd: genOVSGetCmd("bridge", "br-int", "datapath_type", ""),
+			qosUUID := "old_qos"
+			ovsClient, _ := newShimOVSTestServer(t, []libovsdbtest.TestData{
+				&vswitchd.OpenvSwitch{UUID: "ovs", Bridges: []string{"br_int"},
+					ExternalIDs: map[string]string{"ovn-pf-encap-ip-mapping": tc.ovnPfEncapIpMapping}},
+				&vswitchd.Bridge{UUID: "br_int", Name: "br-int", Ports: []string{"sibling_port"}},
+				&vswitchd.Port{UUID: "sibling_port", Name: "sibling", Interfaces: []string{"sibling_iface"}, QOS: &qosUUID},
+				&vswitchd.Interface{UUID: "sibling_iface", Name: "sibling", ExternalIDs: map[string]string{"sandbox": sandboxID},
+					IngressPolicingRate: 2000, IngressPolicingBurst: 200},
+				&vswitchd.QoS{UUID: qosUUID, Type: "linux-htb", ExternalIDs: map[string]string{"sandbox": sandboxID},
+					OtherConfig: map[string]string{"max-rate": "10000000"}},
 			})
-			tc.execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd: genOVSFindCmd("30", "Interface", "name",
-					"external-ids:iface-id=ns-foo_pod-bar"),
-			})
-
-			tc.execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd:    genOVSFindCmd("30", "Interface", "external_ids", "name="+tc.vfRep),
-				Output: "",
-			})
-
-			// getPfEncapIP()
-			tc.execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd:    genOVSGetCmd("Open_vSwitch", ".", "external_ids", "ovn-pf-encap-ip-mapping"),
-				Output: tc.ovnPfEncapIpMapping,
-			})
-
-			// isHWOffloadEnabled()
-			tc.execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd:    genOVSGetCmd("Open_vSwitch", ".", "other_config", "hw-offload"),
-				Output: "true",
-			})
-
-			// ovs-vsctl add port to br-int
-			ovsAddPortCmd := fmt.Sprintf(
-				"ovs-vsctl --timeout=30 --may-exist "+
-					"add-port br-int %s other_config:transient=true "+
-					"-- set interface %s external_ids:attached_mac=%s "+
-					"external_ids:iface-id=%s external_ids:iface-id-ver=%s "+
-					"external_ids:sandbox=%s ",
-				tc.vfRep, tc.vfRep, "", genIfaceID(tc.podNs, tc.podName), tc.ifInfo.PodUID, sandboxID)
-			if tc.pfEncapIp != "" {
-				ovsAddPortCmd += fmt.Sprintf("external_ids:encap-ip=%s ", tc.pfEncapIp)
-			}
-			ovsAddPortCmd += fmt.Sprintf("external_ids:ip_addresses=%s external_ids:netdev-name=%s "+
-				"-- --if-exists remove interface %s external_ids %s -- --if-exists remove interface %s external_ids %s "+
-				"-- --if-exists remove interface %s external_ids %s",
-				fakeIP, tc.ifInfo.NetdevName, tc.vfRep, ovntypes.NetworkExternalID, tc.vfRep, ovntypes.NADExternalID,
-				tc.vfRep, ovntypes.LegacyNetworkExternalID)
-			tc.execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd: ovsAddPortCmd,
-				Err: nil,
-			})
-
-			// clearPodBandwidth()
-			tc.execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd: genOVSFindCmd("30", "interface", "name",
-					fmt.Sprintf("external-ids:sandbox=%s", sandboxID)),
-			})
-			tc.execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd: genOVSFindCmd("30", "qos", "_uuid",
-					fmt.Sprintf("external-ids:sandbox=%s", sandboxID)),
-			})
-
-			// waitForPodInterface()
-			tc.execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd:    genOVSGetCmd("Interface", tc.vfRep, "external-ids", "iface-id") + " " + "external-ids:ovn-installed",
-				Output: genIfaceID(tc.podNs, tc.podName) + "\n" + "true",
-			})
-			tc.execMock.AddFakeCmd(&ovntest.ExpectedCmd{
-				Cmd:    genOVSGetCmd("Interface", tc.vfRep, "external-ids", "iface-id"),
-				Output: genIfaceID(tc.podNs, tc.podName),
-			})
+			emulateShimOVSReadiness(t, ovsClient)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 
-			var pod corev1.Pod
-			pod.UID = "xyz"
-			podNamespaceLister := v1mocks.PodNamespaceLister{}
-			podNamespaceLister.On("Get", mock.AnythingOfType("string")).Return(&pod, nil)
-			var podLister v1mocks.PodLister
-			podLister.On("Pods", mock.AnythingOfType("string")).Return(&podNamespaceLister)
-			fakeClient := fake.NewSimpleClientset(&corev1.PodList{Items: []corev1.Pod{pod}})
-			clientset := NewClientSet(fakeClient, &podLister)
-			err = ConfigureOVS(ctx, nil, tc.podNs, tc.podName, "", tc.vfRep,
-				tc.ifInfo, sandboxID, vfPciAddress, false, clientset)
-			if tc.errMatch != nil {
-				assert.Contains(t, err.Error(), tc.errMatch.Error())
-			} else {
-				require.NoError(t, err)
-			}
-
-			mockNetLinkOps.AssertExpectations(t)
-			mockLink.AssertExpectations(t)
-		})
-	}
-}
-
-func TestConfigureOVS_getPfEncapIpWithError(t *testing.T) {
-	mockLink := new(netlink_mocks.Link)
-	mockNetLinkOps := new(util_mocks.NetLinkOps)
-	mockSriovnetOps := new(util_mocks.SriovnetOps)
-
-	origNetLinkOps := util.GetNetLinkOps()
-	origSriovnetOps := util.GetSriovnetOps()
-	util.SetNetLinkOpMockInst(mockNetLinkOps)
-	util.SetSriovnetOpsInst(mockSriovnetOps)
-	t.Cleanup(func() {
-		util.SetNetLinkOpMockInst(origNetLinkOps)
-		util.SetSriovnetOpsInst(origSriovnetOps)
-	})
-
-	vfPciAddress := "0000:c5:03.1"
-	fakeIP := "192.168.1.1/24"
-	ip, ipnet, _ := net.ParseCIDR(fakeIP)
-	ipnet.IP = ip
-	sandboxID := "deadbeef"
-	vfRep := "enp1s0f0_1"
-
-	tests := []struct {
-		desc                  string
-		podNs                 string
-		podName               string
-		vfRep                 string
-		ifInfo                *PodInterfaceInfo
-		ovnPfEncapIpMapping   string
-		errMatch              error
-		pfEncapIp             string
-		execMock              *ovntest.FakeExec
-		execMockCommands      []*ovntest.ExpectedCmd
-		sriovnetOpsMockHelper []ovntest.TestifyMockHelper
-		netLinkOpsMockHelper  []ovntest.TestifyMockHelper
-	}{
-		{
-			desc:    "ovs get external_ids:ovn-pf-encap-ip-mapping failed",
-			podNs:   "ns-foo",
-			podName: "pod-bar",
-			vfRep:   vfRep,
-			ifInfo: &PodInterfaceInfo{
-				PodAnnotation: util.PodAnnotation{
-					IPs: []*net.IPNet{ipnet},
-				},
-				NetName:    ovntypes.DefaultNetworkName,
-				NetdevName: "enp1s0f0v1",
-				PodUID:     "xyz",
-			},
-			errMatch:  fmt.Errorf("failed to get ovn-pf-encap-ip-mapping"),
-			pfEncapIp: "",
-			execMockCommands: []*ovntest.ExpectedCmd{
-				{
-					Cmd: genOVSGetCmd("bridge", "br-int", "datapath_type", ""),
-				},
-				{
-					Cmd: genOVSFindCmd("30", "Interface", "name",
-						"external-ids:iface-id=ns-foo_pod-bar"),
-				},
-				{
-					Cmd: genOVSFindCmd("30", "Interface", "external_ids", "name="+vfRep),
-				},
-				{
-					Cmd: genOVSGetCmd("Open_vSwitch", ".", "external_ids", "ovn-pf-encap-ip-mapping"),
-					Err: fmt.Errorf("ovs-vsctl: any error ..."),
-				},
-			},
-			sriovnetOpsMockHelper: []ovntest.TestifyMockHelper{},
-			netLinkOpsMockHelper:  []ovntest.TestifyMockHelper{},
-		},
-		{
-			desc:    "bad external_ids:ovn-pf-encap-ip-mapping config",
-			podNs:   "ns-foo",
-			podName: "pod-bar",
-			vfRep:   vfRep,
-			ifInfo: &PodInterfaceInfo{
-				PodAnnotation: util.PodAnnotation{
-					IPs: []*net.IPNet{ipnet},
-				},
-				NetName:    ovntypes.DefaultNetworkName,
-				NetdevName: "enp1s0f0v1",
-				PodUID:     "xyz",
-			},
-			errMatch:  fmt.Errorf("bad ovn-pf-encap-ip-mapping config"),
-			pfEncapIp: "",
-			execMockCommands: []*ovntest.ExpectedCmd{
-				{
-					Cmd: genOVSGetCmd("bridge", "br-int", "datapath_type", ""),
-				},
-				{
-					Cmd: genOVSFindCmd("30", "Interface", "name",
-						"external-ids:iface-id=ns-foo_pod-bar"),
-				},
-				{
-					Cmd: genOVSFindCmd("30", "Interface", "external_ids", "name="+vfRep),
-				},
-				{
-					Cmd:    genOVSGetCmd("Open_vSwitch", ".", "external_ids", "ovn-pf-encap-ip-mapping"),
-					Output: "10.0.0.1,10.0.0.193,10.0.0.197",
-				},
-			},
-			sriovnetOpsMockHelper: []ovntest.TestifyMockHelper{},
-			netLinkOpsMockHelper:  []ovntest.TestifyMockHelper{},
-		},
-	}
-
-	for i, tc := range tests {
-		t.Run(fmt.Sprintf("%d:%s", i, tc.desc), func(t *testing.T) {
-			execMock := ovntest.NewFakeExec()
-			ovntest.ProcessMockFnList(&mockNetLinkOps.Mock, tc.netLinkOpsMockHelper)
-			ovntest.ProcessMockFnList(&mockSriovnetOps.Mock, tc.sriovnetOpsMockHelper)
-
-			err := util.SetExec(execMock)
-			require.NoError(t, err)
-			err = SetExec(execMock)
-			require.NoError(t, err)
-
-			execMock.AddFakeCmds(tc.execMockCommands)
-
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-
-			var pod corev1.Pod
-			podNamespaceLister := v1mocks.PodNamespaceLister{}
-			podNamespaceLister.On("Get", mock.AnythingOfType("string")).Return(pod, nil)
-
-			var podLister v1mocks.PodLister
-			podLister.On("Pods", mock.AnythingOfType("string")).Return(&podNamespaceLister)
-			err = ConfigureOVS(ctx, nil, tc.podNs, tc.podName, "", tc.vfRep,
+			err := ConfigureOVS(ctx, ovsClient, tc.podNs, tc.podName, "", tc.vfRep,
 				tc.ifInfo, sandboxID, vfPciAddress, false, nil)
+			iface, lookupErr := ovsops.GetOVSInterface(ovsClient, tc.vfRep)
+			require.NoError(t, lookupErr)
+			require.Equal(t, tc.pfEncapIp, iface.ExternalIDs["encap-ip"])
+			require.Equal(t, tc.ifInfo.NetdevName, iface.ExternalIDs["netdev-name"])
+			require.Equal(t, fakeIP, iface.ExternalIDs["ip_addresses"])
+			require.Equal(t, tc.ifInfo.PodUID, iface.ExternalIDs["iface-id-ver"])
 			if tc.errMatch != nil {
 				assert.Contains(t, err.Error(), tc.errMatch.Error())
 			} else {
 				require.NoError(t, err)
 			}
+
+			// A failed ADD must preserve both limits on sibling attachments.
+			siblingPort, err := ovsops.GetOVSPort(ovsClient, "sibling")
+			require.NoError(t, err)
+			require.NotNil(t, siblingPort.QOS)
+			checkPodIngress(t, ovsClient, "sibling", "10000000")
+			siblingIface, err := ovsops.GetOVSInterface(ovsClient, "sibling")
+			require.NoError(t, err)
+			require.Equal(t, 2000, siblingIface.IngressPolicingRate)
+			require.Equal(t, 200, siblingIface.IngressPolicingBurst)
 
 			mockNetLinkOps.AssertExpectations(t)
 			mockLink.AssertExpectations(t)
@@ -2319,26 +2163,25 @@ func TestConfigureOVS_getPfEncapIpWithError(t *testing.T) {
 	}
 }
 
-// TODO(leih): Below functions are copied from pkg/node/base_node_network_controller_dpu_test.go.
-// Move them to a common place to elimate duplications.
-func genOVSFindCmd(timeout, table, column, condition string) string {
-	return fmt.Sprintf("ovs-vsctl --timeout=%s --no-heading --format=csv --data=bare --columns=%s find %s %s",
-		timeout, column, table, condition)
-}
-
-func genOVSGetCmd(table, record, column, key string, timeout ...int) string {
-	_timeout := 30
-	if len(timeout) > 0 {
-		_timeout = timeout[0]
+func TestGetPfEncapIPWithError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data []libovsdbtest.TestData
+		err  string
+	}{
+		{name: "missing Open_vSwitch row", err: "failed to get Open_vSwitch row"},
+		{name: "invalid mapping", data: []libovsdbtest.TestData{
+			&vswitchd.OpenvSwitch{UUID: "ovs", ExternalIDs: map[string]string{
+				"ovn-pf-encap-ip-mapping": "10.0.0.1,10.0.0.193,10.0.0.197",
+			}},
+		}, err: "bad ovn-pf-encap-ip-mapping config"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newShimOVSTestServer(t, tc.data)
+			_, err := getPfEncapIP(c, "0000:c5:03.1")
+			require.ErrorContains(t, err, tc.err)
+		})
 	}
-	if key != "" {
-		column = column + ":" + key
-	}
-	return fmt.Sprintf("ovs-vsctl --timeout=%d --if-exists get %s %s %s", _timeout, table, record, column)
-}
-
-func genIfaceID(podNamespace, podName string) string {
-	return fmt.Sprintf("%s_%s", podNamespace, podName)
 }
 
 func TestReturnSimulatedNetdevsToHost(t *testing.T) {

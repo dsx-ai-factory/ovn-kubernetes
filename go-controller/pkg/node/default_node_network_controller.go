@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -61,6 +62,7 @@ import (
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/types"
 	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/util"
 	utilerrors "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/util/errors"
+	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/vswitchd"
 )
 
 type CommonNodeNetworkControllerInfo struct {
@@ -177,7 +179,8 @@ func newDefaultNodeNetworkController(cnnci *CommonNodeNetworkControllerInfo, sto
 		watchFactory: cnnci.watchFactory,
 	}
 	c.linkManager = linkmanager.NewController(cnnci.name, config.IPv4Mode, config.IPv6Mode, func(link netlink.Link) error {
-		if err := c.updateGatewayMAC(link); err != nil {
+		ctx := context.Background()
+		if err := c.updateGatewayMAC(ctx, link); err != nil {
 			return err
 		}
 		if c.Gateway != nil && config.Gateway.Interface != "" && link.Attrs().Name == config.Gateway.Interface {
@@ -191,7 +194,7 @@ func newDefaultNodeNetworkController(cnnci *CommonNodeNetworkControllerInfo, sto
 }
 
 // NewDefaultNodeNetworkController creates a new network controller for node management of the default network
-func NewDefaultNodeNetworkController(cnnci *CommonNodeNetworkControllerInfo, networkManager networkmanager.Interface, ovsClient client.Client) (*DefaultNodeNetworkController, error) {
+func NewDefaultNodeNetworkController(ctx context.Context, cnnci *CommonNodeNetworkControllerInfo, networkManager networkmanager.Interface, ovsClient client.Client) (*DefaultNodeNetworkController, error) {
 	var err error
 	stopChan := make(chan struct{})
 	wg := &sync.WaitGroup{}
@@ -218,18 +221,18 @@ func NewDefaultNodeNetworkController(cnnci *CommonNodeNetworkControllerInfo, net
 	nc.initRetryFrameworkForNode()
 
 	if config.IsModeDPUHost() || config.IsModeFull() {
-		err = setupRemoteNodeNFTSets()
+		err = setupRemoteNodeNFTSets(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("failed to setup PMTUD nftables sets: %w", err)
 		}
 
-		err = setupPMTUDNFTChain()
+		err = setupPMTUDNFTChain(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("failed to setup PMTUD nftables chain: %w", err)
 		}
 
 		if util.IsRouteAdvertisementsEnabled() {
-			err = configureAdvertisedUDNIsolationNFTables()
+			err = configureAdvertisedUDNIsolationNFTables(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("failed to setup advertised UDN isolation nftables: %w", err)
 			}
@@ -238,7 +241,7 @@ func NewDefaultNodeNetworkController(cnnci *CommonNodeNetworkControllerInfo, net
 		// Setup nftables sets for no-overlay SNAT exemption in LGW mode.
 		// In SGW mode, OVN address sets are used instead.
 		if config.Default.Transport == types.NetworkTransportNoOverlay && config.NoOverlay.OutboundSNAT == types.NoOverlaySNATEnabled && config.Gateway.Mode == config.GatewayModeLocal {
-			err = setupNoOverlaySNATExemptNFTSets()
+			err = setupNoOverlaySNATExemptNFTSets(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("failed to setup no-overlay SNAT exemption nftables sets: %w", err)
 			}
@@ -259,7 +262,7 @@ func (oc *DefaultNodeNetworkController) shouldReconcileNetworkChange(old, new ut
 	return wasPodNetworkAdvertisedAtNode != isPodNetworkAdvertisedAtNode
 }
 
-func (oc *DefaultNodeNetworkController) Reconcile(_ context.Context, netInfo util.NetInfo) error {
+func (oc *DefaultNodeNetworkController) Reconcile(ctx context.Context, netInfo util.NetInfo) error {
 	// inspect changes first
 	reconcilePodNetwork := oc.shouldReconcileNetworkChange(oc.ReconcilableNetInfo, netInfo)
 
@@ -268,7 +271,7 @@ func (oc *DefaultNodeNetworkController) Reconcile(_ context.Context, netInfo uti
 		isPodNetworkAdvertisedAtNode := util.IsPodNetworkAdvertisedAtNode(netInfo, oc.name)
 		if oc.Gateway != nil {
 			oc.Gateway.SetDefaultPodNetworkAdvertised(isPodNetworkAdvertisedAtNode)
-			err := oc.Gateway.Reconcile()
+			err := oc.Gateway.Reconcile(ctx)
 			if err != nil {
 				return fmt.Errorf("failed to reconcile gateway: %v", err)
 			}
@@ -301,119 +304,79 @@ func (oc *DefaultNodeNetworkController) GetOpenflowManager() (OpenflowManager, e
 	return fmops, nil
 }
 
-func clearOVSFlowTargets() error {
-	bridgeName := util.GetOVSIntegrationBridgeName()
-	_, _, err := util.RunOVSVsctl(
-		"--",
-		"clear", "bridge", bridgeName, "netflow",
-		"--",
-		"clear", "bridge", bridgeName, "sflow",
-		"--",
-		"clear", "bridge", bridgeName, "ipfix",
-	)
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-// collectorsString joins all HostPort entry into a string that is acceptable as
-// target by the ovs-vsctl command. If an entry has an empty host, it uses the Node IP
-func collectorsString(node *corev1.Node, targets []config.HostPort) (string, error) {
+func collectorTargets(node *corev1.Node, targets []config.HostPort) ([]string, error) {
 	if len(targets) == 0 {
-		return "", errors.New("collector targets can't be empty")
+		return nil, errors.New("collector targets can't be empty")
 	}
-	var joined strings.Builder
-	for n, v := range targets {
-		if n == 0 {
-			joined.WriteByte('"')
-		} else {
-			joined.WriteString(`","`)
-		}
+	collectors := make([]string, 0, len(targets))
+	for _, v := range targets {
 		var host string
 		if v.Host != nil && len(*v.Host) != 0 {
 			host = v.Host.String()
 		} else {
 			var err error
 			if host, err = util.GetNodePrimaryIP(node); err != nil {
-				return "", fmt.Errorf("composing flow collectors' IPs: %w", err)
+				return nil, fmt.Errorf("composing flow collectors' IPs: %w", err)
 			}
 		}
-		joined.WriteString(util.JoinHostPortInt32(host, v.Port))
+		collectors = append(collectors, util.JoinHostPortInt32(host, v.Port))
 	}
-	joined.WriteByte('"')
-	return joined.String(), nil
+	return collectors, nil
 }
 
-func setOVSFlowTargets(node *corev1.Node) error {
-	bridgeName := util.GetOVSIntegrationBridgeName()
+func setOVSFlowTargets(ovsClient client.Client, node *corev1.Node) error {
+	if ovsClient == nil {
+		return errors.New("OVS client is required to configure flow targets")
+	}
+	var netflow *vswitchd.NetFlow
 	if len(config.Monitoring.NetFlowTargets) != 0 {
-		collectors, err := collectorsString(node, config.Monitoring.NetFlowTargets)
+		targets, err := collectorTargets(node, config.Monitoring.NetFlowTargets)
 		if err != nil {
 			return fmt.Errorf("error joining NetFlow targets: %w", err)
 		}
-
-		_, stderr, err := util.RunOVSVsctl(
-			"--",
-			"--id=@netflow",
-			"create",
-			"netflow",
-			fmt.Sprintf("targets=[%s]", collectors),
-			"active_timeout=60",
-			"--",
-			"set", "bridge", bridgeName, "netflow=@netflow",
-		)
-		if err != nil {
-			return fmt.Errorf("error setting NetFlow: %v\n  %q", err, stderr)
-		}
+		netflow = &vswitchd.NetFlow{Targets: targets, ActiveTimeout: 60}
 	}
+	var sflow *vswitchd.SFlow
 	if len(config.Monitoring.SFlowTargets) != 0 {
-		collectors, err := collectorsString(node, config.Monitoring.SFlowTargets)
+		targets, err := collectorTargets(node, config.Monitoring.SFlowTargets)
 		if err != nil {
 			return fmt.Errorf("error joining SFlow targets: %w", err)
 		}
-
-		_, stderr, err := util.RunOVSVsctl(
-			"--",
-			"--id=@sflow",
-			"create",
-			"sflow",
-			"agent="+types.SFlowAgent,
-			fmt.Sprintf("targets=[%s]", collectors),
-			"--",
-			"set", "bridge", bridgeName, "sflow=@sflow",
-		)
-		if err != nil {
-			return fmt.Errorf("error setting SFlow: %v\n  %q", err, stderr)
-		}
+		agent := types.SFlowAgent
+		sflow = &vswitchd.SFlow{Targets: targets, Agent: &agent}
 	}
+	var ipfix *vswitchd.IPFIX
 	if len(config.Monitoring.IPFIXTargets) != 0 {
-		collectors, err := collectorsString(node, config.Monitoring.IPFIXTargets)
+		targets, err := collectorTargets(node, config.Monitoring.IPFIXTargets)
 		if err != nil {
 			return fmt.Errorf("error joining IPFIX targets: %w", err)
 		}
-
-		args := []string{
-			"--",
-			"--id=@ipfix",
-			"create",
-			"ipfix",
-			fmt.Sprintf("targets=[%s]", collectors),
-			fmt.Sprintf("cache_active_timeout=%d", config.IPFIX.CacheActiveTimeout),
-		}
+		activeTimeout := int(config.IPFIX.CacheActiveTimeout)
+		ipfix = &vswitchd.IPFIX{Targets: targets, CacheActiveTimeout: &activeTimeout}
 		if config.IPFIX.CacheMaxFlows != 0 {
-			args = append(args, fmt.Sprintf("cache_max_flows=%d", config.IPFIX.CacheMaxFlows))
+			cacheMaxFlows := int(config.IPFIX.CacheMaxFlows)
+			ipfix.CacheMaxFlows = &cacheMaxFlows
 		}
 		if config.IPFIX.Sampling != 0 {
-			args = append(args, fmt.Sprintf("sampling=%d", config.IPFIX.Sampling))
-		}
-		args = append(args, "--", "set", "bridge", bridgeName, "ipfix=@ipfix")
-		_, stderr, err := util.RunOVSVsctl(args...)
-		if err != nil {
-			return fmt.Errorf("error setting IPFIX: %v\n  %q", err, stderr)
+			sampling := int(config.IPFIX.Sampling)
+			ipfix.Sampling = &sampling
 		}
 	}
-	return nil
+	// ovn-controller creates br-int asynchronously after the node publishes
+	// its OVS settings. A committed settings transaction is not a bridge
+	// readiness barrier, including when monitoring is disabled.
+	err := wait.PollUntilContextTimeout(context.Background(), 10*time.Millisecond, types.OVSDBTimeout, true,
+		func(context.Context) (bool, error) {
+			_, err := ovsops.GetBridge(ovsClient, util.GetOVSIntegrationBridgeName())
+			if errors.Is(err, client.ErrNotFound) {
+				return false, nil
+			}
+			return err == nil, err
+		})
+	if err != nil {
+		return fmt.Errorf("waiting for br-int before configuring flow collectors: %w", err)
+	}
+	return ovsops.SetBridgeFlowCollectors(ovsClient, util.GetOVSIntegrationBridgeName(), netflow, sflow, ipfix)
 }
 
 // validateEncapIP returns false if there is an error or if the given IP is not known local IP address.
@@ -436,7 +399,10 @@ func validateEncapIP(encapIP string) (bool, error) {
 	return false, nil
 }
 
-func setupOVNNode(node *corev1.Node) error {
+func setupOVNNode(ovsClient client.Client, node *corev1.Node) error {
+	if ovsClient == nil {
+		return errors.New("OVS client is required to set up the OVN node")
+	}
 	var err error
 
 	nodePrimaryIP, err := util.GetNodePrimaryIP(node)
@@ -480,110 +446,110 @@ func setupOVNNode(node *corev1.Node) error {
 		}
 	}
 
-	setExternalIdsCmd := []string{
-		"set",
-		"Open_vSwitch",
-		".",
-		fmt.Sprintf("external_ids:%s=%s", util.OvnExternalIDKey("ovn-encap-type"), config.Default.EncapType),
-		fmt.Sprintf("external_ids:%s=%s", util.OvnExternalIDKey("ovn-encap-ip"), config.Default.EffectiveEncapIP),
-		fmt.Sprintf("external_ids:%s=%d", util.OvnExternalIDKey("ovn-remote-probe-interval"),
-			config.Default.InactivityProbe),
-		fmt.Sprintf("external_ids:%s=%d", types.OVNOpenFlowProbeExternalID,
-			config.Default.OpenFlowProbe),
-		fmt.Sprintf("external_ids:%s=%s", util.OvnExternalIDKey("ovn-encap-tos"),
-			config.Default.EncapToSValue),
+	externalIDs := map[string]string{
+		"ovn-encap-tos":                    config.Default.EncapToSValue,
+		"ovn-encap-type":                   config.Default.EncapType,
+		"ovn-encap-ip":                     config.Default.EffectiveEncapIP,
+		"ovn-remote-probe-interval":        strconv.Itoa(config.Default.InactivityProbe),
+		"ovn-remote":                       config.OvnSouth.GetURL(),
+		"ovn-bridge-remote-probe-interval": strconv.Itoa(config.Default.OpenFlowProbe),
+		"ovn-is-interconn":                 "true",
+		"ovn-monitor-all":                  strconv.FormatBool(config.Default.MonitorAll),
+		"ovn-ofctrl-wait-before-clear":     strconv.Itoa(config.Default.OfctrlWaitBeforeClear),
+		"ovn-enable-lflow-cache":           strconv.FormatBool(config.Default.LFlowCacheEnable),
+		// When creating tunnel ports, set local_ip to support multiple interfaces and IPv6.
+		"ovn-set-local-ip": "true",
+	}
+	otherConfig := map[string]string{
 		// bundle-idle-timeout default value is 10s, it should be set
 		// as high as the ovn-bridge-remote-probe-interval to allow ovn-controller
 		// to finish computation specially with complex acl configuration with port range.
-		fmt.Sprintf("other_config:bundle-idle-timeout=%d",
-			config.Default.OpenFlowProbe),
-		// Tell ovn-controller to make this node/chassis an interconnect gateway.
-		fmt.Sprintf("external_ids:%s=true", util.OvnExternalIDKey("ovn-is-interconn")),
-		fmt.Sprintf("external_ids:%s=%t", util.OvnExternalIDKey("ovn-monitor-all"), config.Default.MonitorAll),
-		fmt.Sprintf("external_ids:%s=%t", util.OvnExternalIDKey("ovn-enable-lflow-cache"), config.Default.LFlowCacheEnable),
-		// when creating tunnel ports set local_ip, helps ensures multiple interfaces and ipv6 will work
-		fmt.Sprintf("external_ids:%s=\"true\"", util.OvnExternalIDKey("ovn-set-local-ip")),
-	}
-	if config.Default.OvnBridgeName != "" {
-		setExternalIdsCmd = append(setExternalIdsCmd,
-			fmt.Sprintf("external_ids:%s=%s", util.OvnExternalIDKey("ovn-bridge"), config.Default.OvnBridgeName),
-		)
-	}
-	if config.Default.CTZoneRange != "" {
-		setExternalIdsCmd = append(setExternalIdsCmd,
-			fmt.Sprintf("external_ids:%s=%s", util.OvnExternalIDKey("ct-zone-range"), config.Default.CTZoneRange),
-		)
+		"bundle-idle-timeout": strconv.Itoa(config.Default.OpenFlowProbe),
 	}
 
 	if config.Default.LFlowCacheLimit > 0 {
-		setExternalIdsCmd = append(setExternalIdsCmd,
-			fmt.Sprintf("external_ids:%s=%d", util.OvnExternalIDKey("ovn-limit-lflow-cache"), config.Default.LFlowCacheLimit),
-		)
+		externalIDs["ovn-limit-lflow-cache"] = strconv.FormatUint(uint64(config.Default.LFlowCacheLimit), 10)
 	}
 
 	if config.Default.LFlowCacheLimitKb > 0 {
-		setExternalIdsCmd = append(setExternalIdsCmd,
-			fmt.Sprintf("external_ids:%s=%d", util.OvnExternalIDKey("ovn-memlimit-lflow-cache-kb"), config.Default.LFlowCacheLimitKb),
-		)
+		externalIDs["ovn-memlimit-lflow-cache-kb"] = strconv.FormatUint(uint64(config.Default.LFlowCacheLimitKb), 10)
+	}
+
+	if config.OvnKubeNode.MaxRevalidator != 0 {
+		otherConfig["max-revalidator"] = strconv.FormatUint(uint64(config.OvnKubeNode.MaxRevalidator), 10)
+	}
+	if config.OvnKubeNode.MinRevalidatePPS != -1 {
+		otherConfig["min-revalidate-pps"] = strconv.Itoa(config.OvnKubeNode.MinRevalidatePPS)
+	}
+	if config.OvnKubeNode.MaxIdle != 0 {
+		otherConfig["max-idle"] = strconv.FormatUint(uint64(config.OvnKubeNode.MaxIdle), 10)
 	}
 
 	// In the case of DPU, the hostname should be that of the DPU and not
 	// the K8s Node's. So skip setting the incorrect hostname.
 	if config.IsModeDPUHost() || config.IsModeFull() {
-		setExternalIdsCmd = append(setExternalIdsCmd, fmt.Sprintf("external_ids:%s=\"%s\"", util.OvnExternalIDKey("hostname"), node.Name))
+		externalIDs["hostname"] = node.Name
 	}
 
-	_, stderr, err := util.RunOVSVsctl(setExternalIdsCmd...)
-	if err != nil {
-		return fmt.Errorf("error setting OVS external IDs: %v\n  %q", err, stderr)
+	if config.Default.OvnBridgeName != "" {
+		externalIDs["ovn-bridge"] = config.Default.OvnBridgeName
 	}
-
-	// clear stale ovs flow targets if needed
-	err = clearOVSFlowTargets()
-	if err != nil {
-		return fmt.Errorf("error clearing stale ovs flow targets: %q", err)
+	if config.Default.CTZoneRange != "" {
+		externalIDs["ct-zone-range"] = config.Default.CTZoneRange
 	}
-	// set new ovs flow targets if needed
-	err = setOVSFlowTargets(node)
+	scopedExternalIDs := make(map[string]string, len(externalIDs))
+	for key, value := range externalIDs {
+		if key != types.OVNOpenFlowProbeExternalID {
+			key = util.OvnExternalIDKey(key)
+		}
+		scopedExternalIDs[key] = value
+	}
+	if err := ovsops.UpdateOpenvSwitchSettings(ovsClient, scopedExternalIDs, otherConfig); err != nil {
+		return fmt.Errorf("error setting OVS external IDs: %w", err)
+	}
+	// Replace all flow targets in one transaction.
+	err = setOVSFlowTargets(ovsClient, node)
 	if err != nil {
 		return fmt.Errorf("error setting ovs flow targets: %q", err)
 	}
 
-	// set max-revalidator, min-revalidate-pps and max-idle if the values are set
-	if !config.IsModeDPUHost() {
-		var err error
-		if config.OvnKubeNode.MaxRevalidator == 0 {
-			// clear to use default
-			err = updateOVSOtherConfig("max-revalidator", nil)
-		} else {
-			err = updateOVSOtherConfig("max-revalidator", config.OvnKubeNode.MaxRevalidator)
-		}
-		if err != nil {
-			return err
-		}
-		if config.OvnKubeNode.MinRevalidatePPS == -1 {
-			err = updateOVSOtherConfig("min-revalidate-pps", nil)
-		} else {
-			err = updateOVSOtherConfig("min-revalidate-pps", config.OvnKubeNode.MinRevalidatePPS)
-		}
-		if err != nil {
-			return err
-		}
-		if config.OvnKubeNode.MaxIdle == 0 {
-			// clear to use default
-			err = updateOVSOtherConfig("max-idle", nil)
-		} else {
-			err = updateOVSOtherConfig("max-idle", config.OvnKubeNode.MaxIdle)
-		}
-		if err != nil {
-			return err
-		}
+	// Clear unset tuning values so OVS restores its defaults.
+	var resetOtherConfig []string
+	if config.OvnKubeNode.MaxRevalidator == 0 {
+		resetOtherConfig = append(resetOtherConfig, "max-revalidator")
+	}
+	if config.OvnKubeNode.MinRevalidatePPS == -1 {
+		resetOtherConfig = append(resetOtherConfig, "min-revalidate-pps")
+	}
+	if config.OvnKubeNode.MaxIdle == 0 {
+		resetOtherConfig = append(resetOtherConfig, "max-idle")
+	}
+	if err := ovsops.RemoveOpenvSwitchOtherConfig(ovsClient, resetOtherConfig...); err != nil {
+		return fmt.Errorf("failed to reset OVS tuning values: %w", err)
 	}
 	return nil
 }
 
-func setEncapPort(ctx context.Context) error {
-	systemID, err := util.GetNodeChassisID()
+func getNodeChassisID(ovsClient client.Client) (string, error) {
+	if config.Default.OvnChassisName != "" {
+		return config.Default.OvnChassisName, nil
+	}
+	if ovsClient == nil {
+		return "", errors.New("OVS client is required to get the node chassis ID")
+	}
+	ovs, err := ovsops.GetOpenvSwitch(ovsClient)
+	if err != nil {
+		return "", fmt.Errorf("failed to get Open_vSwitch row: %w", err)
+	}
+	systemID := ovs.ExternalIDs["system-id"]
+	if systemID == "" {
+		return "", fmt.Errorf("Open_vSwitch system-id is not set")
+	}
+	return systemID, nil
+}
+
+func setEncapPort(ctx context.Context, ovsClient client.Client) error {
+	systemID, err := getNodeChassisID(ovsClient)
 	if err != nil {
 		return err
 	}
@@ -762,6 +728,7 @@ func getMgmtPortAndRepName(node *corev1.Node) (string, string, error) {
 }
 
 func createNodeManagementPortController(
+	ctx context.Context,
 	ovsClient client.Client,
 	node *corev1.Node,
 	subnets []*net.IPNet,
@@ -784,19 +751,19 @@ func createNodeManagementPortController(
 			return nil, err
 		}
 	}
-	return managementport.NewManagementPortController(ovsClient, node, subnets, netdevName, rep, routeManager, netInfo)
+	return managementport.NewManagementPortController(ctx, ovsClient, node, subnets, netdevName, rep, routeManager, netInfo)
 }
 
 // removeStaleDPUHostAddressAnnotation clears state owned by DPU-host mode before
 // full-mode initialization continues, so consumers do not classify this node as a DPU host.
-func (nc *DefaultNodeNetworkController) removeStaleDPUHostAddressAnnotation() error {
+func (nc *DefaultNodeNetworkController) removeStaleDPUHostAddressAnnotation(ctx context.Context) error {
 	if !config.IsModeFull() {
 		return nil
 	}
 
 	nodeAnnotator := kube.NewNodeAnnotator(nc.Kube, nc.name)
 	nodeAnnotator.Delete(util.OVNNodePrimaryDPUHostAddr)
-	if err := nodeAnnotator.Run(); err != nil {
+	if err := nodeAnnotator.Run(ctx); err != nil {
 		return fmt.Errorf("failed to remove stale %s annotation from node %s: %w",
 			util.OVNNodePrimaryDPUHostAddr, nc.name, err)
 	}
@@ -812,7 +779,7 @@ func (nc *DefaultNodeNetworkController) Init(ctx context.Context) error {
 	if nc.name == "" {
 		return fmt.Errorf("ovnkube-node name is required")
 	}
-	if err := nc.removeStaleDPUHostAddressAnnotation(); err != nil {
+	if err := nc.removeStaleDPUHostAddressAnnotation(ctx); err != nil {
 		return err
 	}
 
@@ -865,11 +832,7 @@ func (nc *DefaultNodeNetworkController) Init(ctx context.Context) error {
 	}
 
 	if !config.IsModeDPUHost() {
-		if err := config.OvnSouth.SetOVNRemote(); err != nil {
-			return err
-		}
-
-		err = setupOVNNode(node)
+		err = setupOVNNode(nc.ovsClient, node)
 		if err != nil {
 			return err
 		}
@@ -881,7 +844,7 @@ func (nc *DefaultNodeNetworkController) Init(ctx context.Context) error {
 				return err
 			}
 		} else {
-			if err = CleanupUDNHostIsolation(); err != nil {
+			if err = CleanupUDNHostIsolation(ctx); err != nil {
 				return fmt.Errorf("failed cleaning up UDN host isolation: %w", err)
 			}
 		}
@@ -930,8 +893,10 @@ func (nc *DefaultNodeNetworkController) Init(ctx context.Context) error {
 		}
 	}
 
-	// Setup management ports
+	// Keep management-port nftables setup independent of node startup cancellation.
+	mgmtPortCtx := context.Background()
 	nc.mgmtPortController, err = createNodeManagementPortController(
+		mgmtPortCtx,
 		nc.ovsClient,
 		node,
 		subnets,
@@ -954,7 +919,7 @@ func (nc *DefaultNodeNetworkController) Init(ctx context.Context) error {
 		}
 	}
 
-	if err := nodeAnnotator.Run(); err != nil {
+	if err := nodeAnnotator.Run(ctx); err != nil {
 		return fmt.Errorf("failed to set node %s annotations: %w", nc.name, err)
 	}
 
@@ -965,13 +930,13 @@ func (nc *DefaultNodeNetworkController) Init(ctx context.Context) error {
 			return fmt.Errorf("IPv6 mode is not supported on a DPU enabled node")
 		}
 		// Initialize gateway for OVS internal port or representor management port
-		gw, err := nc.initGatewayPreStart(subnets, nodeAnnotator, nc.mgmtPortController)
+		gw, err := nc.initGatewayPreStart(ctx, subnets, nodeAnnotator, nc.mgmtPortController)
 		if err != nil {
 			return err
 		}
 		nc.Gateway = gw
 	} else {
-		err = nc.initGatewayDPUHostPreStart(nc.nodeAddress, nodeAnnotator)
+		err = nc.initGatewayDPUHostPreStart(ctx, nc.nodeAddress, nodeAnnotator)
 		if err != nil {
 			return err
 		}
@@ -998,7 +963,7 @@ func (nc *DefaultNodeNetworkController) Start(ctx context.Context) (err error) {
 
 	// Complete gateway initialization
 	if config.IsModeDPUHost() {
-		err = nc.initGatewayDPUHost()
+		err = nc.initGatewayDPUHost(ctx)
 		if err != nil {
 			return err
 		}
@@ -1014,7 +979,7 @@ func (nc *DefaultNodeNetworkController) Start(ctx context.Context) (err error) {
 	// NOTE: ovnkube-node in DPU-host mode has no SBDB to connect to. The encap port will be handled by the
 	// ovnkube-node running in DPU mode on behalf of the host.
 	if (config.IsModeDPU() || config.IsModeFull()) && config.Default.EncapPort != config.DefaultEncapPort {
-		if err := setEncapPort(ctx); err != nil {
+		if err := setEncapPort(ctx, nc.ovsClient); err != nil {
 			return err
 		}
 	}
@@ -1071,6 +1036,7 @@ func (nc *DefaultNodeNetworkController) Start(ctx context.Context) (err error) {
 			nc.watchFactory.PodInformer(),
 			informer.NewDefaultEventHandler,
 			false,
+			nc.ovsClient,
 		)
 		if err != nil {
 			return err
@@ -1363,7 +1329,7 @@ func (nc *DefaultNodeNetworkController) WatchNodes() error {
 }
 
 // addOrUpdateNode handles creating flows or nftables rules for each node to handle PMTUD
-func (nc *DefaultNodeNetworkController) addOrUpdateNode(node *corev1.Node) error {
+func (nc *DefaultNodeNetworkController) addOrUpdateNode(ctx context.Context, node *corev1.Node) error {
 	var nftElems []knftables.Object
 	var addrs []string
 
@@ -1399,7 +1365,7 @@ func (nc *DefaultNodeNetworkController) addOrUpdateNode(node *corev1.Node) error
 		}
 	}
 	if (config.IsModeDPUHost() || config.IsModeFull()) && len(nftElems) > 0 {
-		if err := nodenft.AddObjects(nftElems); err != nil {
+		if err := nodenft.AddObjects(ctx, nftElems); err != nil {
 			return fmt.Errorf("unable to update NFT elements for node %q, error: %w", node.Name, err)
 		}
 	}
@@ -1410,7 +1376,7 @@ func (nc *DefaultNodeNetworkController) addOrUpdateNode(node *corev1.Node) error
 	return nil
 }
 
-func removePMTUDNodeNFTRules(nodeIPs []net.IP) error {
+func removePMTUDNodeNFTRules(ctx context.Context, nodeIPs []net.IP) error {
 	var nftElems []knftables.Object
 	for _, nodeIP := range nodeIPs {
 		// Remove IPs from NFT sets
@@ -1427,7 +1393,7 @@ func removePMTUDNodeNFTRules(nodeIPs []net.IP) error {
 		}
 	}
 	if len(nftElems) > 0 {
-		if err := nodenft.DeleteObjects(nftElems); err != nil {
+		if err := nodenft.DeleteObjects(ctx, nftElems); err != nil {
 			return fmt.Errorf("unable to remove PMTUD rules for nodes: %w", err)
 		}
 	}
@@ -1442,7 +1408,7 @@ var ownNodeDeletedExit = func(nodeName string) {
 	klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 }
 
-func (nc *DefaultNodeNetworkController) deleteNode(node *corev1.Node) {
+func (nc *DefaultNodeNetworkController) deleteNode(ctx context.Context, node *corev1.Node) {
 	if config.IsModeDPU() && node.Name == nc.name {
 		// In DPU mode the process does not run on the deleted node, so nothing
 		// else stops it, and what it wrote to the Node object is only written at
@@ -1466,7 +1432,7 @@ func (nc *DefaultNodeNetworkController) deleteNode(node *corev1.Node) {
 	ipsToRemove = append(ipsToRemove, ipsv6...)
 
 	klog.Infof("Deleting NFT elements for node: %s", node.Name)
-	if err := removePMTUDNodeNFTRules(ipsToRemove); err != nil {
+	if err := removePMTUDNodeNFTRules(ctx, ipsToRemove); err != nil {
 		klog.Errorf("Failed to delete nftables rules for PMTUD blocking for node %q: %v", node.Name, err)
 	}
 }
@@ -1480,7 +1446,7 @@ var nodeIPSets = []knftables.Object{
 	},
 }
 
-func (nc *DefaultNodeNetworkController) syncNodes(objs []interface{}) error {
+func (nc *DefaultNodeNetworkController) syncNodes(ctx context.Context, objs []interface{}) error {
 	var keepNFTSetElems []knftables.Object
 
 	if config.IsModeDPU() {
@@ -1522,7 +1488,7 @@ func (nc *DefaultNodeNetworkController) syncNodes(objs []interface{}) error {
 			})
 		}
 	}
-	err := nodenft.SyncObjects(nodeIPSets, keepNFTSetElems)
+	err := nodenft.SyncObjects(ctx, nodeIPSets, keepNFTSetElems)
 	if err != nil {
 		err = fmt.Errorf("unable to sync nftables rules for nodes: %w", err)
 	}
@@ -1588,21 +1554,6 @@ func DummyNextHopIPs() []net.IP {
 		nextHops = append(nextHops, config.Gateway.MasqueradeIPs.V6DummyNextHopMasqueradeIP)
 	}
 	return nextHops
-}
-
-func updateOVSOtherConfig(key string, value interface{}) error {
-	var args []string
-	if value == nil {
-		// no value is passed, remove the config
-		args = []string{"remove", "Open_vSwitch", ".", "other_config", key}
-	} else {
-		// set config
-		args = []string{"set", "Open_vSwitch", ".", fmt.Sprintf("other_config:%s=%v", key, value)}
-	}
-	if _, stderr, err := util.RunOVSVsctl(args...); err != nil {
-		return fmt.Errorf("error setting/removing other_config:%s: %v\n  %q", key, err, stderr)
-	}
-	return nil
 }
 
 // DummyMasqueradeIPs returns the fake host masquerade IPs used for service traffic routing.

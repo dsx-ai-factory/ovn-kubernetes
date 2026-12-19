@@ -32,6 +32,55 @@ forget to update the `OVN_SCHEMA_VERSION` in our `Makefile` which is used to dow
 If that version seems to be outdated, probably best to update that as well and re-generate the schema
 bindings.
 
+## Working with the local OVS database
+
+Node, CNI, and hybrid-overlay code use the typed `pkg/vswitchd` models and
+`pkg/libovsdb/ops` helpers to read and update the local OVS database. Pass the
+component's OVS client to these helpers. OpenFlow operations and daemon control
+commands still use `ovs-ofctl` and `ovs-appctl`.
+
+An OVSDB transaction commits configuration before `ovs-vswitchd` necessarily
+applies it. Use `TransactAndCheckAndWaitForVSwitchd` when the next step needs
+the resulting Linux device or OVS port. CNI ADD instead waits for the interface's
+`ovn-installed` readiness signal, which also covers OVN's flow installation.
+Keep waits bounded and honor request cancellation where supported.
+The wait-aware port deletion helper also waits for pending configuration when
+the port is already absent, so retrying a canceled deletion wait remains safe.
+
+CNI bandwidth changes are scoped to the current attachment. Repeating ADD with
+a zero bandwidth limit removes that attachment's limit while preserving both
+ingress and egress limits on other attachments in the sandbox. Cleanup checks
+port and sandbox ownership before changing OVS or the host link, including
+rollback after a rejected ADD.
+
+Representor ADD and DEL serialize ownership and Linux link changes with a
+per-interface file lock shared by the CNI processes and DPU controller. Lock
+files live in `.<socket-name>.ovn-kubernetes-locks/` beside the local OVS Unix
+socket, whose directory must be shared between these processes. Files remain
+in place after unlocking to avoid creating competing locks on different inodes;
+process exit releases the kernel lock. After acquiring it, read ownership from
+OVS directly because another client's monitor may still show the old sandbox.
+Release the lock before waiting for OVN flow installation. Ordinary veth
+attachments do not use these locks.
+
+Periodic failed-ofport cleanup only removes same-named, single-interface pod
+ports on `br-int` with sandbox, pod UID, and logical interface ownership metadata.
+Bonds, administrator-owned ports, and ports on other bridges remain for their
+owner to recover. The deletion transaction checks that the failed state and
+ownership have not changed since the snapshot.
+
+The unprivileged CNI shim creates a short-lived OVS client with monitors limited
+to the tables and columns needed by ADD or DEL. ADD shares its client across
+the default and primary user-defined network attachments; DPU-host requests
+do not connect to local OVS. Close the client when the request finishes.
+
+For unit tests, use `pkg/testing/libovsdb.NewOVSTestHarness` and seed related
+Bridge, Port, and Interface rows. Tests that wait for `ovs-vswitchd` can use
+`EmulateVSwitchdConfig`; call its returned stop function before cleaning up the
+harness. It waits for the emulator to exit, but does not create Linux devices
+or install flows. Use the existing netlink and OpenFlow test fixtures for those
+effects.
+
 ## Generating CRD yamls using codegen
 
 In order to generate the latest yaml files for a given CRD or to add a new CRD, once
@@ -113,3 +162,35 @@ We prefer level-driven controllers built with `pkg/controller/controller.go`. Wh
 - The network manager is the source of truth for NADs; register a lightweight, non-blocking handler via `RegisterNADReconciler` that will queue keys to the Reconciler.
 - RegisterNADReconciler  **before** starting controller workers to avoid missing events during startup.
 - For a concrete example, see `go-controller/pkg/ovn/controller/egressfirewall/egressfirewall.go`.
+
+### Pod reconciliation and applied state
+
+The default and user-defined network controllers route pod events through
+`ReconcilePod`. The existing event and retry framework still schedules the work;
+this entry point does not introduce a separate pod controller. Add and update
+passes derive required work from the current pod and the controller's applied
+logical-port state, rather than relying only on the preceding event.
+
+`GetPodState` retains an independent snapshot of each applied port's UUID,
+logical switch, addresses, and network ownership for deletion retries. Cleanup
+uses that snapshot, pod annotations, and NBDB when needed. Before deleting UDN
+resources for a reused pod name, the controller checks the current pod UID and
+port ownership. It preserves replacement-owned resources and collects errors
+from independent cleanup steps so a retry can finish the remaining work.
+
+Policies record port UUIDs per pod. Reconciliation compares these records with
+selectors, zone placement, and current port state. Temporary cache misses retain
+existing protection and request a retry. Creating a port also adds it to the
+already-published policies selecting it, including their default-deny groups, in
+the same NBDB transaction. Policy records and logical-port cache state are
+published only after that transaction succeeds. Policy locks are acquired in
+sorted key order before the shared default-deny lock; the namespace-index lock
+must not be held while acquiring policy locks. Policy creation publishes its
+index entry under its own key lock before bootstrapping existing pods.
+
+Live changes to the network-selection annotation remain unsupported, as described
+in the [multi-homing limitations](../features/multiple-networks/multi-homing.md#limitations).
+Removing a NAD from that annotation does not prove that its interface or port
+has been removed. If the pod remains eligible and still matches the policy,
+removing the NAD selection alone does not remove protection from its recorded
+LSP. This does not provide hot-unplug or change CNI/IPAM ownership.

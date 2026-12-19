@@ -14,7 +14,6 @@ import (
 	nadv1 "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/apis/k8s.cni.cncf.io/v1"
 
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,13 +48,14 @@ func (c *Controller) processNextNQOSWorkItem(wg *sync.WaitGroup) bool {
 		return true
 	}
 
-	if err := c.syncNetworkQoS(nqosKey); err != nil {
+	ctx := context.Background()
+	if err := c.syncNetworkQoS(ctx, nqosKey); err != nil {
 		klog.Warningf("%s: Failed to reconcile NetworkQoS %s: %v", c.controllerName, nqosKey, err)
 		if c.nqosQueue.NumRequeues(nqosKey) < maxRetries {
 			c.nqosQueue.AddRateLimited(nqosKey)
 			return true
 		}
-		c.updateNQOSStatusToNotReady(nqosNamespace, nqosName, "failed to reconcile", err)
+		c.updateNQOSStatusToNotReady(ctx, nqosNamespace, nqosName, "failed to reconcile", err)
 		klog.Errorf("%s: Stop reconciling NetworkQoS %s after %d retries", c.controllerName, nqosKey, maxRetries)
 		utilruntime.HandleError(err)
 	}
@@ -65,7 +65,7 @@ func (c *Controller) processNextNQOSWorkItem(wg *sync.WaitGroup) bool {
 
 // syncNetworkQoS decides the main logic everytime
 // we dequeue a key from the nqosQueue cache
-func (c *Controller) syncNetworkQoS(key string) error {
+func (c *Controller) syncNetworkQoS(ctx context.Context, key string) error {
 	nqosNamespace, nqosName, err := cache.SplitMetaNamespaceKey(key)
 	if err != nil {
 		return err
@@ -94,7 +94,7 @@ func (c *Controller) syncNetworkQoS(key string) error {
 	}
 
 	klog.V(5).Infof("%s - Processing NetworkQoS %s/%s", c.controllerName, nqos.Namespace, nqos.Name)
-	if err := c.ensureNetworkQos(nqos); err != nil {
+	if err := c.ensureNetworkQos(ctx, nqos); err != nil {
 		c.nqosCache.Delete(key)
 		return err
 	}
@@ -107,7 +107,7 @@ func (c *Controller) syncNetworkQoS(key string) error {
 // add/update that might be triggered either due to NQOS changes or the corresponding
 // matching pod or namespace changes.
 // This function need to be called with a lock held.
-func (c *Controller) ensureNetworkQos(nqos *networkqosapi.NetworkQoS) error {
+func (c *Controller) ensureNetworkQos(ctx context.Context, nqos *networkqosapi.NetworkQoS) error {
 	firstPolicy := len(c.nqosCache.GetKeys()) == 0
 	desiredNQOSState := &networkQoSState{
 		name:      nqos.Name,
@@ -116,7 +116,7 @@ func (c *Controller) ensureNetworkQos(nqos *networkqosapi.NetworkQoS) error {
 
 	if len(nqos.Spec.PodSelector.MatchLabels) > 0 || len(nqos.Spec.PodSelector.MatchExpressions) > 0 {
 		if podSelector, err := metav1.LabelSelectorAsSelector(&nqos.Spec.PodSelector); err != nil {
-			c.updateNQOSStatusToNotReady(nqos.Namespace, nqos.Name, "failed to parse source pod selector", err)
+			c.updateNQOSStatusToNotReady(ctx, nqos.Namespace, nqos.Name, "failed to parse source pod selector", err)
 			return nil
 		} else {
 			desiredNQOSState.PodSelector = podSelector
@@ -147,7 +147,7 @@ func (c *Controller) ensureNetworkQos(nqos *networkqosapi.NetworkQoS) error {
 			if destSpec.IPBlock != nil {
 				ipBlock, err := canonicalizeIPBlock(destSpec.IPBlock)
 				if err != nil {
-					c.updateNQOSStatusToNotReady(nqos.Namespace, nqos.Name, "failed to parse destination ipBlock", err)
+					c.updateNQOSStatusToNotReady(ctx, nqos.Namespace, nqos.Name, "failed to parse destination ipBlock", err)
 					return nil
 				}
 				destState.IpBlock = ipBlock
@@ -217,15 +217,15 @@ func (c *Controller) ensureNetworkQos(nqos *networkqosapi.NetworkQoS) error {
 			c.nqosNamespaceQueue.Add(key)
 		}
 	}
-	if e := c.updateNQOSStatusToReady(nqos.Namespace, nqos.Name); e != nil {
+	if e := c.updateNQOSStatusToReady(ctx, nqos.Namespace, nqos.Name); e != nil {
 		return fmt.Errorf("successfully reconciled NetworkQoS %s/%s, but failed to patch status: %v", nqos.Namespace, nqos.Name, e)
 	}
 	return nil
 }
 
 // canonicalizeIPBlock rebuilds cidr and except from parsed addresses because both are spliced into the OVN QoS match.
-func canonicalizeIPBlock(ipBlock *networkingv1.IPBlock) (*networkingv1.IPBlock, error) {
-	canonical := &networkingv1.IPBlock{}
+func canonicalizeIPBlock(ipBlock *networkqosapi.IPBlock) (*networkqosapi.IPBlock, error) {
+	canonical := &networkqosapi.IPBlock{}
 	// an empty cidr matches any destination and except is ignored
 	if ipBlock.CIDR == "" {
 		return canonical, nil
@@ -244,12 +244,13 @@ func canonicalizeIPBlock(ipBlock *networkingv1.IPBlock) (*networkingv1.IPBlock, 
 	return canonical, nil
 }
 
-func canonicalIPOrCIDR(s string) (string, error) {
+func canonicalIPOrCIDR(cidr networkqosapi.CIDR) (networkqosapi.CIDR, error) {
+	s := string(cidr)
 	if _, ipNet, err := net.ParseCIDR(s); err == nil {
-		return ipNet.String(), nil
+		return networkqosapi.CIDR(ipNet.String()), nil
 	}
 	if ip := net.ParseIP(s); ip != nil {
-		return ip.String(), nil
+		return networkqosapi.CIDR(ip.String()), nil
 	}
 	return "", fmt.Errorf("%q is not an IP address or CIDR", s)
 }
@@ -278,7 +279,7 @@ const (
 	reasonQoSSetupFailed  = "Failed"
 )
 
-func (c *Controller) updateNQOSStatusToReady(namespace, name string) error {
+func (c *Controller) updateNQOSStatusToReady(ctx context.Context, namespace, name string) error {
 	cond := metav1.Condition{
 		Type:    conditionTypeReady + c.nodeName,
 		Status:  metav1.ConditionTrue,
@@ -286,7 +287,7 @@ func (c *Controller) updateNQOSStatusToReady(namespace, name string) error {
 		Message: "NetworkQoS was applied successfully",
 	}
 	startTime := time.Now()
-	err := c.updateNQOStatusCondition(cond, namespace, name)
+	err := c.updateNQOStatusCondition(ctx, cond, namespace, name)
 	if err != nil {
 		return fmt.Errorf("failed to update the status of NetworkQoS %s/%s, err: %v", namespace, name, err)
 	}
@@ -296,7 +297,7 @@ func (c *Controller) updateNQOSStatusToReady(namespace, name string) error {
 	return nil
 }
 
-func (c *Controller) updateNQOSStatusToNotReady(namespace, name, reason string, err error) {
+func (c *Controller) updateNQOSStatusToNotReady(ctx context.Context, namespace, name, reason string, err error) {
 	msg := fmt.Sprintf("%s: %s", types.NetworkQoSErrorMsg, reason)
 	if err != nil {
 		msg = fmt.Sprintf("%s, error: %v", msg, err)
@@ -309,7 +310,7 @@ func (c *Controller) updateNQOSStatusToNotReady(namespace, name, reason string, 
 	}
 	klog.Error(msg)
 	startTime := time.Now()
-	err = c.updateNQOStatusCondition(cond, namespace, name)
+	err = c.updateNQOStatusCondition(ctx, cond, namespace, name)
 	if err != nil {
 		klog.Warningf("%s: failed to update the status of NetworkQoS %s/%s, err: %v", c.controllerName, namespace, name, err)
 	} else {
@@ -318,7 +319,7 @@ func (c *Controller) updateNQOSStatusToNotReady(namespace, name, reason string, 
 	}
 }
 
-func (c *Controller) updateNQOStatusCondition(newCondition metav1.Condition, namespace, name string) error {
+func (c *Controller) updateNQOStatusCondition(ctx context.Context, newCondition metav1.Condition, namespace, name string) error {
 	nqos, err := c.nqosLister.NetworkQoSes(namespace).Get(name)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -346,7 +347,7 @@ func (c *Controller) updateNQOStatusCondition(newCondition metav1.Condition, nam
 
 	applyObj := nqosapiapply.NetworkQoS(name, namespace).
 		WithStatus(nqosapiapply.Status().WithConditions(newConditionApply))
-	_, err = c.nqosClientSet.K8sV1alpha1().NetworkQoSes(namespace).ApplyStatus(context.TODO(), applyObj, metav1.ApplyOptions{FieldManager: c.nodeName, Force: true})
+	_, err = c.nqosClientSet.K8sV1alpha1().NetworkQoSes(namespace).ApplyStatus(ctx, applyObj, metav1.ApplyOptions{FieldManager: c.nodeName, Force: true})
 	return err
 }
 

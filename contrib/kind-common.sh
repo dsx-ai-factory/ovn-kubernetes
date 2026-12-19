@@ -861,10 +861,10 @@ coredns_patch() {
   # 1. Github CI doesn´t offer IPv6 connectivity, so CoreDNS should be configured
   # to work in an offline environment:
   # https://github.com/coredns/coredns/issues/2494#issuecomment-457215452
-  # 2. Github CI adds following domains to resolv.conf search field:
-  # .net.
-  # CoreDNS should handle those domains and answer with NXDOMAIN instead of SERVFAIL
-  # otherwise pods stops trying to resolve the domain.
+  # 2. GitHub runners add cloud search domains: Azure uses *.internal.cloudapp.net,
+  # while AWS uses <region>.compute.internal or ec2.internal. Handle net and
+  # internal locally so search-expanded queries return NXDOMAIN instead of
+  # timing out upstream, allowing pods to continue to the cluster DNS name.
   # Get the current config
   original_coredns=$(kubectl get -oyaml -n=kube-system configmap/coredns)
   echo "Original CoreDNS config:"
@@ -872,7 +872,7 @@ coredns_patch() {
   # Patch it
   fixed_coredns=$(
     printf '%s' "${original_coredns}" | sed \
-      -e 's/^.*kubernetes cluster\.local/& net/' \
+      -e 's/^.*kubernetes cluster\.local/& net internal/' \
       -e '/^.*upstream$/d' \
       -e '/^.*fallthrough.*$/d' \
       -e 's/^\(.*forward \.\).*$/\1 '"$dns_server"' {/' \
@@ -1065,7 +1065,7 @@ install_plugins() {
   pushd plugins
   CGO_ENABLED=0 ./build_linux.sh
   KIND_NODES=$(kind_get_nodes)
-  # Opted for not overwritting the existing plugins
+  # Opted for not overwriting the existing plugins
   for node in $KIND_NODES; do
     for plugin in bandwidth bridge dhcp dummy firewall host-device ipvlan macvlan sbr static tuning vlan vrf; do
       $OCI_BIN cp ./bin/$plugin $node:/opt/cni/bin/
@@ -1322,12 +1322,19 @@ install_multus() {
     "$OCI_BIN" pull "$image"
     install_image "$image"
   fi
-  # The upstream 50Mi memory limit gets the thin plugin OOM-killed on newer
-  # (7.0+) kernels, so bump it.
-  wget -qO- "https://raw.githubusercontent.com/k8snetworkplumbingwg/multus-cni/${version}/deployments/multus-daemonset.yml" |\
-    sed -e "s|multus-cni:snapshot|multus-cni:${version}|g" \
-        -e 's|memory: "50Mi"|memory: "200Mi"|g' |\
-    run_kubectl apply -f -
+  # run_kubectl retries, and each attempt has to read the manifest again, so it
+  # needs a file instead of a pipe. The subshell scopes the cleanup trap to this
+  # function call.
+  (
+    manifest=$(mktemp)
+    trap 'rm -f "${manifest}"' EXIT
+    # The upstream 50Mi memory limit gets the thin plugin OOM-killed on newer
+    # (7.0+) kernels, so bump it.
+    wget -qO- "https://raw.githubusercontent.com/k8snetworkplumbingwg/multus-cni/${version}/deployments/multus-daemonset.yml" |\
+      sed -e "s|multus-cni:snapshot|multus-cni:${version}|g" \
+          -e 's|memory: "50Mi"|memory: "200Mi"|g' > "${manifest}"
+    run_kubectl apply -f "${manifest}"
+  )
 }
 
 install_mpolicy_crd() {
@@ -1498,7 +1505,7 @@ refresh_ovn_pods() {
 install_image() {
   # If local registry is being used push image there for consumption by kind cluster
   if [ "$KIND_LOCAL_REGISTRY" == true ]; then
-    echo "${1} should already be avaliable in local registry, not loading"
+    echo "${1} should already be available in local registry, not loading"
   else
     # Write the archive under a unique temporary directory per invocation:
     # podman save refuses to write to an existing file, and concurrent or
@@ -1846,7 +1853,7 @@ deploy_bgp_external_server() {
       set_nodes_default_gw "$kind_network_frr_v6"
     fi
   else
-    # disable the default route to make sure the container only routes accross
+    # disable the default route to make sure the container only routes across
     # directly connected or learnt networks (doing this at the very end since
     # docker changes the routing table when a new network is connected)
     $OCI_BIN exec "${FRR_CONTAINER_NAME}" ip route delete default
@@ -1891,7 +1898,6 @@ install_frr_k8s_crds() {
 }
 
 install_frr_k8s() {
-  local bgp_port=${1:-0}
   echo "Installing frr-k8s ..."
   clone_frr
 
@@ -1917,7 +1923,7 @@ install_frr_k8s() {
   #
   # In regular PR e2e jobs where nobody sets a custom FRR_K8S_FRR_IMAGE
   # environment variable, both containers use FRR_DEPLOYED_IMAGE.
-  # FRR_K8S_FRR_IMAGE remains overrideable for tests that intentionally need a
+  # FRR_K8S_FRR_IMAGE remains overridable for tests that intentionally need a
   # different in-cluster daemonset image.
   #
   # Match the manifest's current upstream image exactly. If the pinned frr-k8s
@@ -1928,18 +1934,24 @@ install_frr_k8s() {
     "${FRR_K8S_UPSTREAM_FRR_IMAGE}" \
     "${FRR_K8S_FRR_IMAGE}"
 
-  if [ "${bgp_port}" -ne 0 ]; then
-    local frr_yaml="${FRR_TMP_DIR}/frr-k8s/config/all-in-one/frr-k8s.yaml"
-    grep -q 'bgpd_options=.*-p 0' "$frr_yaml" || {
-      echo "expected bgpd_options with '-p 0' not found in $frr_yaml"
-      exit 1
-    }
-    sed -i "s/bgpd_options=\"\(.*\)-p 0\(.*\)\"/bgpd_options=\"\1-p ${bgp_port}\2\"/g" "$frr_yaml"
-    grep -q "bgpd_options=.*-p ${bgp_port}" "$frr_yaml" || {
-      echo "failed to patch bgpd_options to use port ${bgp_port}"
-      exit 1
-    }
-  fi
+  # The manifest starts bgpd with '-p 0', which disables its listening socket.
+  # Enable the standard BGP port instead: no-overlay networks with managed
+  # routing peer the nodes with each other, so FRR has to accept BGP updates
+  # from the other nodes. Any CUDN can request no-overlay transport with
+  # managed routing regardless of the transport the default network uses, so
+  # this cannot be tied to the default network's mode.
+  local bgp_port=179
+  local frr_yaml="${FRR_TMP_DIR}/frr-k8s/config/all-in-one/frr-k8s.yaml"
+  grep -q 'bgpd_options=.*-p 0' "$frr_yaml" || {
+    echo "expected bgpd_options with '-p 0' not found in $frr_yaml"
+    exit 1
+  }
+  sed -i "s/bgpd_options=\"\(.*\)-p 0\(.*\)\"/bgpd_options=\"\1-p ${bgp_port}\2\"/g" "$frr_yaml"
+  grep -q "bgpd_options=.*-p ${bgp_port}" "$frr_yaml" || {
+    echo "failed to patch bgpd_options to use port ${bgp_port}"
+    exit 1
+  }
+
   install_frr_k8s_host_api_crds
   kubectl apply -f "${FRR_TMP_DIR}"/frr-k8s/config/all-in-one/frr-k8s.yaml
   create_frr_k8s_remote_kubeconfig_secret
@@ -1969,7 +1981,7 @@ wait_for_frr_k8s() {
 }
 
 apply_frr_k8s_receive_config() {
-  # apply a BGP peer configration with the external gateway that does not
+  # apply a BGP peer configuration with the external gateway that does not
   # exchange routes
   pushd "${FRR_TMP_DIR}"/frr-k8s/hack/demo/configs || exit 1
   sed 's/mode: all/mode: filtered/g' receive_all.yaml > receive_filtered.yaml
@@ -1991,7 +2003,7 @@ apply_frr_k8s_receive_config() {
   
   # frr-k8s webhook is declaring readiness before its endpoint is serving.
   # Let's do our own probing. Also will print logs in case of failure so we get
-  # insights on why this is hapenning. In remote mode the host API does not use
+  # insights on why this is happening. In remote mode the host API does not use
   # the DPU-cluster webhook service, so skip this probe.
   local r
   r=0

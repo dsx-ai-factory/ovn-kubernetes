@@ -106,7 +106,7 @@ func validateBandwidthIsReasonable(rsrc *resource.Quantity) error {
 		return fmt.Errorf("resource is unreasonably small (< 1kbit)")
 	}
 	if rsrc.Value() > maxRsrc.Value() {
-		return fmt.Errorf("resoruce is unreasonably large (> 1Pbit)")
+		return fmt.Errorf("resource is unreasonably large (> 1Pbit)")
 	}
 	return nil
 }
@@ -381,7 +381,11 @@ func (pr *PodRequest) cmdAdd(kubeAuth *KubeAPIAuth, clientset *ClientSet, ovsCli
 	return response, nil
 }
 
-func (pr *PodRequest) cmdDel(clientset *ClientSet) (response *Response, err error) {
+func (pr *PodRequest) cmdDel(clientset *ClientSet, ovsClient client.Client) (response *Response, err error) {
+	if !config.UnprivilegedMode && ovsClient == nil && !config.IsModeDPUHost() {
+		return nil, fmt.Errorf("OVS client is required in privileged mode")
+	}
+
 	// assume success case, return an empty Result
 	response = &Response{}
 	response.Result = &current.Result{}
@@ -409,6 +413,14 @@ func (pr *PodRequest) cmdDel(clientset *ClientSet) (response *Response, err erro
 		if !apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("failed to get pod %s/%s: %w", pr.PodNamespace, pr.PodName, err)
 		}
+	}
+	// The request owns the old sandbox and device. A same-name replacement
+	// must not supply its network selection or device annotations for cleanup.
+	// Static pods use a config hash instead of the mirror Pod UID; check their
+	// sandbox ID below, and use the mirror UID to guard annotation updates.
+	replacedSandbox := config.IsModeDPUHost() && pod != nil && pr.PodUID != "" && string(pod.UID) != pr.PodUID && !IsStaticPod(pod)
+	if replacedSandbox {
+		pod = nil
 	}
 
 	var annotations map[string]string
@@ -460,6 +472,7 @@ func (pr *PodRequest) cmdDel(clientset *ClientSet) (response *Response, err erro
 	}
 
 	netdevName := ""
+	var annotationErr error
 	if pr.CNIConf.DeviceID != "" {
 		if config.IsModeDPUHost() {
 			var dpuCD *util.DPUConnectionDetails
@@ -473,75 +486,56 @@ func (pr *PodRequest) cmdDel(clientset *ClientSet) (response *Response, err erro
 						pr.PodName, pr.nadKey, err)
 				}
 			}
+			if dpuCD != nil && dpuCD.SandboxId != pr.SandboxID {
+				// A replacement sandbox's device name is not a cleanup target.
+				// UnconfigureInterface can recover the old name from its netns.
+				replacedSandbox = true
+				dpuCD = nil
+				pod = nil
+			}
 			if dpuCD == nil {
-				if !util.IsSimulatedDPU() {
+				if !util.IsSimulatedDPU() && !replacedSandbox {
 					// a PCI VF returns to the initial network namespace when the
 					// pod namespace is removed, nothing to do
 					return response, nil
 				}
 				// A simulated device is a veth and is destroyed with the pod namespace unless it is moved back first.
-				netdevName = pr.CNIConf.DeviceID
+				if util.IsSimulatedDPU() {
+					netdevName = pr.CNIConf.DeviceID
+				}
 			} else {
-				// check if this cmdDel is meant for the current sandbox, if not, directly return
-				if dpuCD.SandboxId != pr.SandboxID {
-					klog.Infof("The cmdDel request for sandbox %s is not meant for the currently configured "+
-						"pod %s/%s on NAD key %s with sandbox %s. Ignoring this request.",
-						pr.SandboxID, namespace, podName, pr.nadKey, dpuCD.SandboxId)
-					return response, nil
-				}
-
 				netdevName = dpuCD.VfNetdevName
-				if pr.netName == types.DefaultNetworkName {
-					// if this is the default network name, remove the whole DPU connection-details annotation,
-					// including the primary UDN connection-details if any
-					updatePodAnnotationNoRollback := func(pod *corev1.Pod) (*corev1.Pod, func(), error) {
-						delete(pod.Annotations, util.DPUConnectionDetailsAnnot)
-						return pod, nil, nil
-					}
-
-					err = util.UpdatePodWithRetryOrRollback(
-						tracing.ContextWithSpanAttrs(pr.ctx,
-							tracing.PodAnnotationKeysAttr(util.DPUConnectionDetailsAnnot)),
-						clientset.podLister,
-						&kube.Kube{KClient: clientset.kclient},
-						pod,
-						updatePodAnnotationNoRollback,
-					)
-				} else {
-					// Delete the DPU connection-details annotation for this NAD
-					err = pr.updatePodDPUConnDetailsWithRetry(&kube.Kube{KClient: clientset.kclient}, clientset.podLister, pod, nil)
-				}
+				err = util.UpdatePodWithRetryOrRollback(
+					tracing.ContextWithSpanAttrs(pr.ctx, tracing.PodAnnotationKeysAttr(util.DPUConnectionDetailsAnnot)),
+					clientset.podLister,
+					&kube.Kube{KClient: clientset.kclient},
+					pod,
+					pr.removeDPUConnDetailsForSandbox,
+				)
 				// not an error if pod has already been deleted
 				if err != nil && !apierrors.IsNotFound(err) {
-					return nil, fmt.Errorf("failed to cleanup the DPU connection details annotation for NAD key %s: %v", pr.nadKey, err)
+					annotationErr = fmt.Errorf("failed to cleanup the DPU connection details annotation for NAD key %s: %w", pr.nadKey, err)
 				}
 			}
 
 			if pr.IsVFIO {
+				// VFIO has no netdevice to restore, so report annotation failures here.
+				if annotationErr != nil {
+					return nil, annotationErr
+				}
 				return response, nil
 			}
 		} else {
 			// Find the hostInterface name
-			condString := []string{"external-ids:sandbox=" + pr.SandboxID}
-			condString = append(condString, fmt.Sprintf("external_ids:pod-if-name=%s", pr.IfName))
-			ovsIfNames, err := ovsFind("Interface", "name", condString...)
-			if err != nil || len(ovsIfNames) != 1 {
-				// the pod was added before "external_ids:pod-if-name" was introduced, fall back to the old way to find
-				// out the OVS interface associated with this CNIDel request
-				condString = []string{"external-ids:sandbox=" + pr.SandboxID}
-				if pr.netName != types.DefaultNetworkName {
-					condString = append(condString, fmt.Sprintf("external_ids:%s=%s", types.NADExternalID, pr.nadKey))
-				} else {
-					condString = append(condString, fmt.Sprintf("external_ids:%s{=}[]", types.NADExternalID))
-				}
-				ovsIfNames, err = ovsFind("Interface", "name", condString...)
-			}
-
+			ovsIfNames, err := findPodInterfaces(ovsClient, pr.SandboxID, pr.IfName, pr.netName, pr.nadKey)
 			if err != nil || len(ovsIfNames) != 1 {
 				klog.Warningf("Couldn't find the OVS interface for pod %s/%s NAD key %s: %v",
 					pr.PodNamespace, pr.PodName, pr.nadKey, err)
 			} else {
-				out, err := ovsGet("interface", ovsIfNames[0], "external_ids", "netdev-name")
+				out, err := getInterfaceExternalID(ovsClient, ovsIfNames[0], "netdev-name")
+				if err == nil && out == "" {
+					out, err = getInterfaceExternalID(ovsClient, ovsIfNames[0], "vf-netdev-name")
+				}
 				if err != nil {
 					klog.Warningf("Couldn't find the original Netdev name from OVS interface %s for pod %s/%s: %v",
 						ovsIfNames[0], pr.PodNamespace, pr.PodName, err)
@@ -560,9 +554,9 @@ func (pr *PodRequest) cmdDel(clientset *ClientSet) (response *Response, err erro
 		NADKey:         pr.nadKey,
 	}
 	if !config.UnprivilegedMode {
-		err := podRequestInterfaceOps.UnconfigureInterface(pr, podInterfaceInfo, clientset.podLister, pod)
-		if err != nil {
-			return nil, err
+		cleanupErr := podRequestInterfaceOps.UnconfigureInterface(pr, ovsClient, podInterfaceInfo, clientset.podLister, pod)
+		if combinedErr := errors.Join(annotationErr, cleanupErr); combinedErr != nil {
+			return nil, combinedErr
 		}
 		// succeed, return an empty Result
 	} else {
@@ -573,6 +567,12 @@ func (pr *PodRequest) cmdDel(clientset *ClientSet) (response *Response, err erro
 		}
 		response.Result = nil
 		response.PodIFInfo = podInterfaceInfo
+		// Returning an HTTP error here would prevent the shim from restoring
+		// the interface. Carry the error through the successful response and
+		// let the shim report it after it has attempted local cleanup.
+		if annotationErr != nil {
+			response.CleanupError = annotationErr.Error()
+		}
 	}
 	return response, nil
 }

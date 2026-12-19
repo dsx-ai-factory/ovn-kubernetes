@@ -24,7 +24,7 @@ export KUBE_FEATURE_WatchListClient=false
 
 cd "${OVN_KUBE_ROOT}"
 
-PKGS=$(gocmd list -mod vendor -f '{{if len .TestGoFiles}} {{.ImportPath}} {{end}}' ${PKGS:-./cmd/... ./pkg/... ./hybrid-overlay/...} | xargs)
+PKGS=$(gocmd list -mod vendor -f '{{if len .TestGoFiles}} {{.ImportPath}} {{end}}' ${PKGS:-./cmd/... ./pkg/... ./hybrid-overlay/... ./observability-lib/...} | xargs)
 
 if [[ "$1" == "focus" && "$2" != "" ]]; then
     ginkgo_focus="-ginkgo.focus="$(echo ${2} | sed 's/ /\\s/g')""
@@ -83,6 +83,7 @@ function testrun {
 
 # These packages requires root for network namespace manipulation in unit tests
 root_pkgs=(
+    "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/cni"
     "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/controllermanager"
     "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/node"
     "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/node/controllers/egressip"

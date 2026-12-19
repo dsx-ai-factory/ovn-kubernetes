@@ -109,9 +109,6 @@ const (
 	// OvnNodeMasqCIDR is the CIDR form representation of the masquerade subnet that is currently configured on this node (i.e. 169.254.169.0/29)
 	OvnNodeMasqCIDR = "k8s.ovn.org/node-masquerade-subnet"
 
-	// OvnNodeEgressLabel is a user assigned node label indicating to ovn-kubernetes that the node is to be used for egress IP assignment
-	ovnNodeEgressLabel = "k8s.ovn.org/egress-assignable"
-
 	// OVNNodeHostCIDRs is used to track the different host IP addresses and subnet masks on the node
 	OVNNodeHostCIDRs = "k8s.ovn.org/host-cidrs"
 
@@ -138,6 +135,11 @@ const (
 	// updates from older ovnkube-node versions during a rolling upgrade.
 	// Deprecated: new code must not write or consume this annotation.
 	OvnNodeZoneName = "k8s.ovn.org/zone-name"
+
+	// OvnNodeMigratedZoneName is retained only so the admission webhook can allow
+	// updates from older ovnkube-node versions during a rolling upgrade.
+	// Deprecated: new code must not write or consume this annotation.
+	OvnNodeMigratedZoneName = "k8s.ovn.org/remote-zone-migrated"
 
 	// OvnTransitSwitchPortAddr is the annotation to store the node Transit switch port ips.
 	// It is set by cluster manager.
@@ -455,6 +457,11 @@ func ParseNodeL3GatewayAnnotation(node *corev1.Node) (*L3GatewayConfig, error) {
 	if !ok {
 		return nil, fmt.Errorf("%s annotation for %s network not found", OvnNodeL3GatewayConfig, ovnDefaultNetworkGateway)
 	}
+	// A JSON null entry, as in {"default": null}, decodes to a nil pointer.
+	if cfg == nil {
+		return nil, fmt.Errorf("%s annotation for %s network is null for node %q",
+			OvnNodeL3GatewayConfig, ovnDefaultNetworkGateway, node.Name)
+	}
 
 	if cfg.Mode != config.GatewayModeDisabled {
 		cfg.ChassisID, ok = node.Annotations[OvnNodeChassisID]
@@ -494,6 +501,21 @@ func GetAllNADsSkipPinnedLS(node *corev1.Node) []string {
 	}
 
 	return nadNames
+}
+
+// ValidateNodeChassisID rejects empty chassis IDs and IDs advertised by another node.
+// Callers must also enforce chassis ownership when writing to OVN: a node cache
+// cannot serialize concurrent first assignments.
+func ValidateNodeChassisID(nodeName, chassisID string, nodes []*corev1.Node) error {
+	if strings.TrimSpace(chassisID) == "" {
+		return fmt.Errorf("%s cannot be empty", OvnNodeChassisID)
+	}
+	for _, node := range nodes {
+		if node.Name != nodeName && node.Annotations[OvnNodeChassisID] == chassisID {
+			return fmt.Errorf("chassis ID %q is already advertised by node %q", chassisID, node.Name)
+		}
+	}
+	return nil
 }
 
 func NodeChassisIDAnnotationChanged(oldNode, newNode *corev1.Node) bool {
@@ -576,6 +598,17 @@ func ParseNodeManagementPortAnnotation(node *corev1.Node) (NetworkDeviceDetailsM
 				PfId:   legacyCfg.PfId,
 				FuncId: legacyCfg.FuncId,
 			},
+		}
+	}
+	// A JSON null carries no device: for the whole value it decodes to a nil
+	// map, for one network, as in {"blue": null}, to a nil pointer. Both read
+	// as nothing published, so the other networks keep their devices.
+	if cfgs == nil {
+		cfgs = NetworkDeviceDetailsMap{}
+	}
+	for network, cfg := range cfgs {
+		if cfg == nil {
+			delete(cfgs, network)
 		}
 	}
 
@@ -979,11 +1012,6 @@ func parseNodeEgressIPConfig(egressIPConfig *nodeEgressIPConfiguration) (*Parsed
 		}
 	}
 	return parsedEgressIPConfig, nil
-}
-
-// GetNodeEgressLabel returns label annotation needed for marking nodes as egress assignable
-func GetNodeEgressLabel() string {
-	return ovnNodeEgressLabel
 }
 
 // GetNodeNumPodsLabel returns label needed for obtaining the required number of Pods/IP addresses on the node
