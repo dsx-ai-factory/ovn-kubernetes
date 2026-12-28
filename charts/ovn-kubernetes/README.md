@@ -109,20 +109,18 @@ configurable values, including subcharts.
 When multiple OVN-Kubernetes instances share an OVS database, the only
 supported configuration is one DPU-mode instance and one full-mode instance.
 
-In-place upgrades must preserve both the OVN instance ID (`ovnInstanceID`) and
-the effective integration bridge name. Changing, adding, or removing the
-instance ID is unsupported. For both named and unnamed instances, changing the
-integration bridge is also unsupported, including removing an `ovnBridgeName`
-override when that would select a different bridge.
+In-place upgrades must preserve the OVN instance ID (`ovnInstanceID`).
+Changing, adding, or removing it would select a different integration bridge
+and is unsupported.
 
 To add a named full-mode instance for the DPU cluster alongside an existing
 DPU-mode instance on the same OVS database, use the following upgrade order.
 
 1. Use different `global.namespace` values for the DPU-mode and full-mode
    releases.
-2. Plan the bridges and conntrack zones for both releases. Assign separate
-   integration bridges to the two stacks. Their gateway interfaces must also
-   resolve to separate OVS bridges. Each stack uses a controller
+2. Leave the DPU-mode instance unnamed on `br-int`. Give the full-mode
+   instance an ID such as `dpf` to use `br-int-dpf`. The gateway interfaces
+   must also resolve to separate OVS bridges. Each stack uses a controller
    allocation range (`ctZoneRange`) and six consecutive gateway zones starting
    at `global.conntrackZone`. All four ranges must be disjoint. Each stack
    checks its allocation range against its own gateway block.
@@ -187,15 +185,14 @@ global:
   conntrackZone: 64010
 ovnkube-single-node-zone:
   ovnInstanceID: dpf
-  ovnBridgeName: br-dpf
   ctZoneRange: "5001-10000"
   ovnVtepIface: ens1
 ```
 
-`ovnInstanceID` derives a chassis name from the sanitized instance ID and node
-name, and defaults the integration bridge to `br-<instance-id>`.
-`ovnBridgeName` overrides that default; bridge names must contain 1–15 ASCII
-letters, digits, `_`, `.`, or `-`, and cannot be `.` or `..`.
+`ovnInstanceID` must be empty for the default instance or a DNS label of at
+most eight characters. Use lowercase letters, digits and internal hyphens.
+A named instance uses `<node-name>-<instance-id>` as its chassis name and
+`br-int-<instance-id>` as its integration bridge.
 Set `ctZoneRange` whenever `ovnInstanceID` is set. An unnamed instance may
 omit it when it has OVS to itself.
 Both subcharts accept a decimal `min-max` range within 1–65535.
@@ -210,9 +207,9 @@ can inherit. An empty value skips the write and preserves any existing key.
 Configure the gateway bridge's datapath separately.
 
 The startup script derives the database directory automatically as
-`/etc/ovn/<chassis-name>`. Readiness probes use `/var/run/ovn/<chassis-name>`,
-including the OVS `host-k8s-nodename` override when present. Empty instance
-settings preserve the default instance's directories and readiness commands.
+`/etc/ovn/<instance-id>`. Readiness probes use `/var/run/ovn/<instance-id>`.
+Empty instance settings preserve the default instance's directories and
+readiness commands.
 
 # Maintenance Scripts
 

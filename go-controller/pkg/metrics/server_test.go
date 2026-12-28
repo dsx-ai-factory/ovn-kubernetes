@@ -436,33 +436,33 @@ func TestPortCountUsesIntegrationBridge(t *testing.T) {
 		OVSData: []libovsdbtest.TestData{
 			&vswitchd.OpenvSwitch{UUID: "ovs", Bridges: []string{"default-bridge", "blue-bridge"}},
 			&vswitchd.Bridge{UUID: "default-bridge", Name: "br-int", Ports: []string{"default-tunnel", "default-patch"}},
-			&vswitchd.Bridge{UUID: "blue-bridge", Name: "br-blue", Ports: []string{"blue-tunnel", "blue-patch"}},
+			&vswitchd.Bridge{UUID: "blue-bridge", Name: "br-int-blue", Ports: []string{"blue-tunnel", "blue-patch"}},
 			&vswitchd.Port{UUID: "default-tunnel", Name: "default-tunnels", Interfaces: []string{"geneve-a", "geneve-b"}},
 			&vswitchd.Port{UUID: "blue-tunnel", Name: "blue-tunnel", Interfaces: []string{"geneve-c"}},
-			&vswitchd.Port{UUID: "default-patch", Name: "patch-br-int-to-br-blue", Interfaces: []string{"patch-to-blue"}},
-			&vswitchd.Port{UUID: "blue-patch", Name: "patch-br-blue-to-br-int", Interfaces: []string{"patch-to-default"}},
+			&vswitchd.Port{UUID: "default-patch", Name: "patch-br-int-to-br-int-blue", Interfaces: []string{"patch-to-blue"}},
+			&vswitchd.Port{UUID: "blue-patch", Name: "patch-br-int-blue-to-br-int", Interfaces: []string{"patch-to-default"}},
 			&vswitchd.Interface{UUID: "geneve-a", Name: "tun-a", Type: "geneve"},
 			&vswitchd.Interface{UUID: "geneve-b", Name: "tun-b", Type: "geneve"},
 			&vswitchd.Interface{UUID: "geneve-c", Name: "tun-c", Type: "geneve"},
-			&vswitchd.Interface{UUID: "patch-to-blue", Name: "patch-br-int-to-br-blue", Type: "patch"},
-			&vswitchd.Interface{UUID: "patch-to-default", Name: "patch-br-blue-to-br-int", Type: "patch"},
+			&vswitchd.Interface{UUID: "patch-to-blue", Name: "patch-br-int-to-br-int-blue", Type: "patch"},
+			&vswitchd.Interface{UUID: "patch-to-default", Name: "patch-br-int-blue-to-br-int", Type: "patch"},
 		},
 	})
 	require.NoError(t, err, "create OVS test harness")
 	t.Cleanup(cleanup.Cleanup)
-	originalBridge := config.Default.OvnBridgeName
-	t.Cleanup(func() { config.Default.OvnBridgeName = originalBridge })
+	originalID := config.Default.InstanceID
+	t.Cleanup(func() { config.Default.InstanceID = originalID })
 
 	for _, tc := range []struct {
-		name, bridge  string
-		geneve, patch float64
+		name, instanceID string
+		geneve, patch    float64
 	}{
 		{"default bridge", "", 2, 1},
-		{"named bridge", "br-blue", 1, 1},
-		{"missing bridge", "br-missing", 0, 0},
+		{"named bridge", "blue", 1, 1},
+		{"missing bridge", "missing", 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config.Default.OvnBridgeName = tc.bridge
+			config.Default.InstanceID = tc.instanceID
 			if got := getPortCount(ovsClient, "geneve"); got != tc.geneve {
 				t.Errorf("Geneve interface count: got %g, want %g", got, tc.geneve)
 			}
@@ -471,6 +471,30 @@ func TestPortCountUsesIntegrationBridge(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNBDBSocketIsolation(t *testing.T) {
+	originalFS, originalID, originalDir := util.AppFs, config.Default.InstanceID, config.OvnNorth.RunDir
+	t.Cleanup(func() {
+		util.AppFs, config.Default.InstanceID, config.OvnNorth.RunDir = originalFS, originalID, originalDir
+	})
+	util.AppFs = afero.NewMemMapFs()
+	require.NoError(t, afero.WriteFile(util.AppFs, config.OvsPaths.RunDir+"ovnnb_db.sock", nil, 0o600))
+
+	config.Default.InstanceID = ""
+	path, err := getNBDBSockPath()
+	require.NoError(t, err)
+	require.Equal(t, config.OvsPaths.RunDir, path)
+
+	config.Default.InstanceID = "dpf"
+	config.OvnNorth.RunDir = "/var/run/ovn/dpf/"
+	_, err = getNBDBSockPath()
+	require.Error(t, err, "a missing local socket must not select the unnamed peer")
+
+	require.NoError(t, afero.WriteFile(util.AppFs, config.OvnNorth.RunDir+"ovnnb_db.sock", nil, 0o600))
+	path, err = getNBDBSockPath()
+	require.NoError(t, err)
+	require.Equal(t, config.OvnNorth.RunDir, path)
 }
 
 func TestNodePortMetricUsesInstanceKey(t *testing.T) {

@@ -82,11 +82,9 @@ secureManagementPort: true
 
 # Optional identity and host-global resources for an instance sharing one OVS DB.
 # Empty values preserve the default instance. A named instance derives its chassis
-# name as <sanitized-instance-id>-<node-name> and isolates its run, log and DB files.
-# -- OVN instance ID; also defaults the integration bridge to br-<instance-id>.
+# name as <node-name>-<instance-id> and isolates its run, log and DB files.
+# -- OVN instance ID (DNS label of at most 8 characters). Leave empty for br-int. A named instance uses br-int-<instance-id>.
 ovnInstanceID: ""
-# -- Integration bridge override: 1-15 ASCII letters, digits, '_', '.', or '-'; not '.' or '..'.
-ovnBridgeName: ""
 # -- OVS datapath type for this instance's integration bridge, e.g. system or netdev. An empty value skips the OVSDB write.
 ovnDatapathType: ""
 # -- Conntrack zone range as decimal min-max (1 <= min <= max <= 65535).

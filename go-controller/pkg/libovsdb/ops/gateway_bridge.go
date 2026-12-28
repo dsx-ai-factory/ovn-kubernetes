@@ -27,7 +27,7 @@ func GatewayBridgeOwner(ovs *vswitchd.OpenvSwitch, chassisName string) (string, 
 	if owner := ovs.ExternalIDs["system-id"]; owner != "" {
 		return owner, nil
 	}
-	return "", fmt.Errorf("cannot determine gateway bridge owner: neither ovn-chassis-name nor OVS system-id is set")
+	return "", fmt.Errorf("cannot determine gateway bridge owner: OVS system-id is not set")
 }
 
 func gatewayBridgeMappingKey(chassisName string) string {
@@ -42,8 +42,8 @@ func gatewayBridgeMappingKey(chassisName string) string {
 // conflicts with the current chassis. It returns the chassis ID for the current
 // instance and whether that instance's existing bridge mappings reference the
 // bridge. For example,
-// Open_vSwitch external_ids:ovn-bridge-mappings-blue-node1="physnet:br-ex"
-// records that chassis blue-node1 already uses br-ex. This allows an upgrading
+// Open_vSwitch external_ids:ovn-bridge-mappings-node1-blue="physnet:br-ex"
+// records that chassis node1-blue already uses br-ex. This allows an upgrading
 // instance to claim its existing bridge even if the older version did not write
 // an ovn-k8s-gateway-owner marker. A conflicting owner or another instance's
 // mapping still causes rejection.
@@ -85,8 +85,8 @@ func gatewayBridgeOwnership(ovs *vswitchd.OpenvSwitch, bridge *vswitchd.Bridge, 
 // CheckGatewayBridgeOwnership checks that either the bridge's ownership marker
 // contains the current instance's chassis ID, or the instance's
 // ovn-bridge-mappings external ID on Open_vSwitch lists the bridge. For example,
-// external_ids:ovn-bridge-mappings-blue-node1="physnet:br-ex" records that
-// instance blue-node1 uses br-ex to reach the physical network physnet.
+// external_ids:ovn-bridge-mappings-node1-blue="physnet:br-ex" records that
+// chassis node1-blue uses br-ex to reach the physical network physnet.
 // Accepting this entry supports older versions that did not write ownership
 // markers. Conflicting owners or mappings from other instances are rejected.
 // This function only validates ownership; it does not claim the bridge.

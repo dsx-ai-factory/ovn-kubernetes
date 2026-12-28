@@ -215,21 +215,18 @@ func SetExec(exec kexec.Interface) error {
 		return err
 	}
 
+	// Northbound and southbound share this instance's OVN run directory.
+	runner.ovnRunDir = config.OvnNorth.RunDir
 	runner.ovnappctlPath, err = exec.LookPath(ovnAppctlCommand)
 	if err != nil {
-		// If ovn-appctl command is not available then fall back to
-		// ovs-appctl. It also means OVN is using the rundir of
-		// openvswitch.
 		runner.ovnappctlPath = runner.appctlPath
 		runner.ovnctlPath = "/usr/share/openvswitch/scripts/ovn-ctl"
-		runner.ovnRunDir = config.OvsPaths.RunDir
+		// Older packages use the OVS run directory only for the default instance.
+		if config.Default.InstanceID == "" {
+			runner.ovnRunDir = config.OvsPaths.RunDir
+		}
 	} else {
-		// If ovn-appctl command is available, it means OVN
-		// has its own separate rundir, logdir, sharedir.
 		runner.ovnctlPath = "/usr/share/ovn/scripts/ovn-ctl"
-
-		// OvnNorth.RunDir should be the same as OvnSouth.RunDir.
-		runner.ovnRunDir = config.OvnNorth.RunDir
 	}
 
 	runner.nbctlPath, err = exec.LookPath(ovnNbctlCommand)
@@ -966,23 +963,20 @@ type OvsDbProperties struct {
 	DbName  string
 }
 
-// GetOvsDbProperties inits OvsDbProperties based on db file path given to it.
-// Now it only works with ovn dbs (nbdb and sbdb)
-func GetOvsDbProperties(db string) (*OvsDbProperties, error) {
-	if strings.Contains(db, "ovnnb") {
-		return &OvsDbProperties{
+// GetOvsDbProperties pairs each configured database file with its OVN control
+// socket. An instance directory can be named "ovnnb" and the file can have any name.
+func GetOvsDbProperties() []*OvsDbProperties {
+	return []*OvsDbProperties{
+		{
 			AppCtl:  RunOVNNBAppCtlWithTimeout,
 			DbName:  "OVN_Northbound",
-			DbAlias: db,
-		}, nil
-	} else if strings.Contains(db, "ovnsb") {
-		return &OvsDbProperties{
+			DbAlias: config.OvnNorth.DbLocation,
+		},
+		{
 			AppCtl:  RunOVNSBAppCtlWithTimeout,
 			DbName:  "OVN_Southbound",
-			DbAlias: db,
-		}, nil
-	} else {
-		return nil, fmt.Errorf("failed to parse ovn db type Northbound/Southbound from the path %s", db)
+			DbAlias: config.OvnSouth.DbLocation,
+		},
 	}
 }
 

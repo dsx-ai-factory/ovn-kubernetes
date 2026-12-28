@@ -680,11 +680,14 @@ func TestNodeAdmissionChassisIDUniqueness(t *testing.T) {
 	for _, tt := range []struct {
 		name         string
 		chassisID    string
+		previousID   string
 		otherNode    string
 		mainResource bool
 		wantError    bool
 	}{
-		{name: "unique", chassisID: "new-chassis", otherNode: "other"},
+		{name: "first assignment", chassisID: nodeName + "-blue", otherNode: "other"},
+		{name: "restart", chassisID: nodeName + "-blue", previousID: nodeName + "-blue", otherNode: "other"},
+		{name: "changed instance", chassisID: nodeName + "-red", previousID: nodeName + "-blue", otherNode: "other", wantError: true},
 		{name: "duplicate", chassisID: "claimed-chassis", otherNode: "other", wantError: true},
 		{name: "trusted user update on nodes", chassisID: "claimed-chassis", otherNode: "other", mainResource: true},
 		{name: "same node in cache", chassisID: "claimed-chassis", otherNode: nodeName},
@@ -699,6 +702,9 @@ func TestNodeAdmissionChassisIDUniqueness(t *testing.T) {
 			}
 			adm := NewNodeAdmissionWebhook(listers.NewNodeLister(indexer), false, trustedUser)
 			oldNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
+			if tt.previousID != "" {
+				oldNode.Annotations = map[string]string{util.OvnNodeChassisID: tt.previousID}
+			}
 			newNode := oldNode.DeepCopy()
 			newNode.Annotations = map[string]string{util.OvnNodeChassisID: tt.chassisID}
 			req := v1.AdmissionRequest{

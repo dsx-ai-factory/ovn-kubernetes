@@ -463,11 +463,11 @@ var _ = Describe("Node", func() {
 			app.Flags = config.Flags
 		})
 
-		DescribeTable("sets correct OVN external IDs", func(chassis, bridge string, ofintval int) {
+		DescribeTable("sets correct OVN external IDs", func(instanceID string, ofintval int) {
+			const nodeName = "cannot.be.resolv.ed"
 			app.Action = func(ctx *cli.Context) error {
 				const (
 					nodeIP   string = "1.2.5.6"
-					nodeName string = "cannot.be.resolv.ed"
 					interval int    = 100000
 				)
 				node := corev1.Node{
@@ -485,8 +485,8 @@ var _ = Describe("Node", func() {
 				}
 
 				suffix := ""
-				if chassis != "" {
-					suffix = "-" + chassis
+				if instanceID != "" {
+					suffix = "-" + nodeName + "-" + instanceID
 				}
 				setExternalIDsCmd := fmt.Sprintf("ovs-vsctl --timeout=15 set Open_vSwitch . "+
 					"external_ids:ovn-encap-type%[1]s=geneve "+
@@ -501,9 +501,9 @@ var _ = Describe("Node", func() {
 					"external_ids:ovn-set-local-ip%[1]s=\"true\"",
 					suffix, nodeIP, interval, ofintval)
 				integrationBridge := "br-int"
-				if bridge != "" {
-					setExternalIDsCmd += fmt.Sprintf(" external_ids:ovn-bridge%s=%s", suffix, bridge)
-					integrationBridge = bridge
+				if instanceID != "" {
+					integrationBridge += "-" + instanceID
+					setExternalIDsCmd += fmt.Sprintf(" external_ids:ovn-bridge%s=%s", suffix, integrationBridge)
 				}
 				setExternalIDsCmd += fmt.Sprintf(" external_ids:hostname%s=\"%s\"", suffix, nodeName)
 				fexec := ovntest.NewFakeExec()
@@ -535,35 +535,31 @@ var _ = Describe("Node", func() {
 				return nil
 			}
 
-			args := []string{app.Name, fmt.Sprintf("--openflow-probe=%d", ofintval)}
-			if chassis != "" {
-				args = append(args, "--ovn-chassis-name="+chassis, "--ovn-bridge-name="+bridge)
-			}
-			err := app.Run(args)
+			err := app.Run([]string{app.Name, "--init-node=" + nodeName, "--instance-id=" + instanceID, fmt.Sprintf("--openflow-probe=%d", ofintval)})
 			Expect(err).NotTo(HaveOccurred())
 		},
-			Entry("unnamed default probe", "", "", 0),
-			Entry("unnamed configured probe", "", "", 5),
-			Entry("named default probe", "blue", "br-blue", 0),
-			Entry("named configured probe", "blue", "br-blue", 7),
+			Entry("unnamed default probe", "", 0),
+			Entry("unnamed configured probe", "", 5),
+			Entry("named default probe", "blue", 0),
+			Entry("named configured probe", "blue", 7),
 		)
-		It("sets non-default OVN encap port", func() {
+		DescribeTable("sets non-default OVN encap port", func(instanceID, chassisID string) {
 			app.Action = func(ctx *cli.Context) error {
 				const (
-					encapPort   uint   = 666
-					chassisUUID string = "1a3dfc82-2749-4931-9190-c30e7c0ecea3"
-					encapUUID   string = "e4437094-0094-4223-9f14-995d98d5fff8"
+					encapPort uint   = 666
+					encapUUID string = "e4437094-0094-4223-9f14-995d98d5fff8"
 				)
 
 				fexec := ovntest.NewFakeExec()
-				fexec.AddFakeCmd(&ovntest.ExpectedCmd{
-					Cmd: fmt.Sprintf("ovs-vsctl --timeout=15 " +
-						"--if-exists get Open_vSwitch . external_ids:system-id"),
-					Output: chassisUUID,
-				})
+				if instanceID == "" {
+					fexec.AddFakeCmd(&ovntest.ExpectedCmd{
+						Cmd:    "ovs-vsctl --timeout=15 --if-exists get Open_vSwitch . external_ids:system-id",
+						Output: chassisID,
+					})
+				}
 				fexec.AddFakeCmd(&ovntest.ExpectedCmd{
 					Cmd: fmt.Sprintf("ovn-sbctl --timeout=15 --data=bare --no-heading --columns=_uuid find "+
-						"Encap chassis_name=%s", chassisUUID),
+						"Encap chassis_name=%s", chassisID),
 					Output: encapUUID,
 				})
 				fexec.AddFakeCmd(&ovntest.ExpectedCmd{
@@ -584,9 +580,12 @@ var _ = Describe("Node", func() {
 				return nil
 			}
 
-			err := app.Run([]string{app.Name})
+			err := app.Run([]string{app.Name, "--init-node=node", "--instance-id=" + instanceID})
 			Expect(err).NotTo(HaveOccurred())
-		})
+		},
+			Entry("default instance", "", "1a3dfc82-2749-4931-9190-c30e7c0ecea3"),
+			Entry("named instance", "blue", "node-blue"),
+		)
 		It("sets non-default logical flow cache limits", func() {
 			app.Action = func(ctx *cli.Context) error {
 				const (

@@ -78,6 +78,9 @@ const (
 	PatchPortPrefix            = "patch-"
 	MACVRFPortPrefix           = "macvrf-"
 
+	// DefaultIntegrationBridge is also the prefix for named integration bridges.
+	DefaultIntegrationBridge = "br-int"
+
 	// OVNOpenFlowProbeExternalID is shared by controllers on the same OVS database.
 	OVNOpenFlowProbeExternalID = "ovn-bridge-remote-probe-interval"
 

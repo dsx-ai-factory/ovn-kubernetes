@@ -3513,7 +3513,7 @@ func expectSingleUplinkLocalnetPort(f *framework.Framework, nodeName, cudnName, 
 	// Resolve the bridge from the deployed pod's settings, as ovnkube.sh does.
 	// The E2E process does not load the node's OVN instance configuration.
 	out, err := e2epodoutput.RunHostCmd(ovsPod.Namespace, ovsPod.Name,
-		`printf '%s' "${OVN_BRIDGE_NAME:-br-${OVN_INSTANCE_ID:-int}}"`)
+		`printf '%s' "br-int${OVN_INSTANCE_ID:+-${OVN_INSTANCE_ID}}"`)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred(), "expected to read the deployed integration bridge on node %s", nodeName)
 	integrationBridge := strings.TrimSpace(out)
 	gomega.Expect(integrationBridge).NotTo(gomega.BeEmpty(), "expected a nonempty deployed integration bridge on node %s", nodeName)

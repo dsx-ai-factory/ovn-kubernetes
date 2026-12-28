@@ -487,8 +487,8 @@ func TestUplinkDiscoveryExcludesPeerIntegrationBridge(t *testing.T) {
 			g.Expect(config.PrepareTestConfig()).To(gomega.Succeed())
 			config.OvnKubeNode.Mode = tt.mode
 			resolver := newDPUBridgeResolverHarness(t, map[string]string{
-				"ovn-remote-full-node-a": "unix:/var/run/ovn/full-node-a/ovnsb_db.sock",
-				"ovn-bridge-full-node-a": "br-host",
+				"ovn-remote-node-a-full": "unix:/var/run/ovn/full/ovnsb_db.sock",
+				"ovn-bridge-node-a-full": "br-host",
 			})
 			hostInterface := "eth0"
 			if tt.mode == ovntypes.NodeModeFull {
@@ -2228,11 +2228,11 @@ func TestIntegrationBridgeAssignmentUpdates(t *testing.T) {
 	controller.ovsEventsActive.Store(true)
 
 	before := &vswitchd.OpenvSwitch{ExternalIDs: map[string]string{
-		"ovn-remote-full-node-a": "unix:/var/run/ovn/full-node-a/ovnsb_db.sock",
+		"ovn-remote-node-a-full": "unix:/var/run/ovn/full/ovnsb_db.sock",
 	}}
 	after := &vswitchd.OpenvSwitch{ExternalIDs: map[string]string{
-		"ovn-remote-full-node-a":   "unix:/var/run/ovn/full-node-a/ovnsb_db.sock",
-		"ovn-bridge-full-node-a":   "fabric-a",
+		"ovn-remote-node-a-full":   "unix:/var/run/ovn/full/ovnsb_db.sock",
+		"ovn-bridge-node-a-full":   "fabric-a",
 		"ovn-bridge":               "main-int",
 		"ovn-bridge-mappings":      "physnet:br-ex",
 		"ovn-bridge-datapath-type": "system",
@@ -2244,7 +2244,7 @@ func TestIntegrationBridgeAssignmentUpdates(t *testing.T) {
 	g.Expect(reconciler.Reconciles).To(gomega.HaveLen(2))
 
 	mappingUpdate := &vswitchd.OpenvSwitch{ExternalIDs: map[string]string{
-		"ovn-remote-full-node-a": before.ExternalIDs["ovn-remote-full-node-a"],
+		"ovn-remote-node-a-full": before.ExternalIDs["ovn-remote-node-a-full"],
 		"ovn-bridge-mappings":    "blue:br-blue",
 	}}
 	controller.handleOVSBridgeEvent(vswitchd.OpenvSwitchTable, before, mappingUpdate)

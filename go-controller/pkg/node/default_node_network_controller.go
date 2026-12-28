@@ -524,9 +524,9 @@ func setupOVNNode(node *corev1.Node) error {
 		// when creating tunnel ports set local_ip, helps ensures multiple interfaces and ipv6 will work
 		fmt.Sprintf("external_ids:%s=\"true\"", util.OvnExternalIDKey("ovn-set-local-ip")),
 	}
-	if config.Default.OvnBridgeName != "" {
+	if config.Default.InstanceID != "" {
 		setExternalIdsCmd = append(setExternalIdsCmd,
-			fmt.Sprintf("external_ids:%s=%s", util.OvnExternalIDKey("ovn-bridge"), config.Default.OvnBridgeName),
+			fmt.Sprintf("external_ids:%s=%s", util.OvnExternalIDKey("ovn-bridge"), util.GetOVSIntegrationBridgeName()),
 		)
 	}
 	if config.Default.CTZoneRange != "" {

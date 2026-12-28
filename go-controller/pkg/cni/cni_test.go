@@ -524,7 +524,7 @@ var _ = Describe("checkBridgeMapping", func() {
 	DescribeTable("when the chassis is named", func(ids map[string]string, wantMapping bool) {
 		previous := config.Default.OvnChassisName
 		DeferCleanup(func() { config.Default.OvnChassisName = previous })
-		config.Default.OvnChassisName = "blue-node"
+		config.Default.OvnChassisName = "node-blue"
 		ovsClient, cleanup, err := newOVSClientWithExternalIDs(ids)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(cleanup.Cleanup)
@@ -537,14 +537,14 @@ var _ = Describe("checkBridgeMapping", func() {
 		}
 	},
 		Entry("uses its chassis mapping", map[string]string{
-			"ovn-bridge-mappings-blue-node": "test-network:br-blue",
+			"ovn-bridge-mappings-node-blue": "test-network:br-blue",
 			"ovn-bridge-mappings":           "other:br-ex",
 		}, true),
 		Entry("rejects a legacy-only mapping", map[string]string{
 			"ovn-bridge-mappings": "test-network:br-ex",
 		}, false),
 		Entry("honors an explicitly empty chassis mapping", map[string]string{
-			"ovn-bridge-mappings-blue-node": "",
+			"ovn-bridge-mappings-node-blue": "",
 			"ovn-bridge-mappings":           "test-network:br-ex",
 		}, false),
 	)
@@ -571,17 +571,17 @@ var _ = Describe("checkBridgeMapping", func() {
 	})
 })
 
-var _ = Describe("CNI ports on a configured integration bridge", func() {
-	const bridgeName = "br-blue"
+var _ = Describe("CNI ports on a named instance's integration bridge", func() {
+	const bridgeName = "br-int-blue"
 	const hostIface = "veth-new"
 	var links *utilMocks.NetLinkOps
 	var link *netlink.Dummy
 	var ifInfo *PodInterfaceInfo
 
 	BeforeEach(func() {
-		previous := config.Default.OvnBridgeName
-		DeferCleanup(func() { config.Default.OvnBridgeName = previous })
-		config.Default.OvnBridgeName = bridgeName
+		previous := config.Default.InstanceID
+		DeferCleanup(func() { config.Default.InstanceID = previous })
+		config.Default.InstanceID = "blue"
 		links = new(utilMocks.NetLinkOps)
 		oldLinks := util.GetNetLinkOps()
 		DeferCleanup(util.SetNetLinkOpMockInst, oldLinks)
@@ -595,7 +595,7 @@ var _ = Describe("CNI ports on a configured integration bridge", func() {
 		exec := testing.NewFakeExec()
 		Expect(SetExec(exec)).To(Succeed())
 		DeferCleanup(ResetRunner)
-		const add = "ovs-vsctl --timeout=30 --may-exist add-port br-blue veth-new other_config:transient=true" +
+		const add = "ovs-vsctl --timeout=30 --may-exist add-port br-int-blue veth-new other_config:transient=true" +
 			" -- set interface veth-new external_ids:attached_mac= external_ids:iface-id=ns_pod external_ids:iface-id-ver= external_ids:sandbox=sandbox" +
 			" -- --if-exists remove interface veth-new external_ids " + ovntypes.NetworkExternalID +
 			" -- --if-exists remove interface veth-new external_ids " + ovntypes.NADExternalID +
@@ -603,16 +603,16 @@ var _ = Describe("CNI ports on a configured integration bridge", func() {
 		exec.AddFakeCmds([]*testing.ExpectedCmd{
 			{Cmd: genOVSGetCmd("bridge", bridgeName, "datapath_type", "")},
 			{Cmd: genOVSFindCmd("30", "Interface", "name", "external-ids:iface-id=ns_pod"), Output: "veth-old\nveth-new"},
-			{Cmd: "ovs-vsctl --timeout=30 --with-iface del-port br-blue veth-old"},
+			{Cmd: "ovs-vsctl --timeout=30 --with-iface del-port br-int-blue veth-old"},
 			{Cmd: genOVSFindCmd("30", "Interface", "external_ids", "name="+hostIface)},
 			{Cmd: genOVSGetCmd("Open_vSwitch", ".", "other_config", "hw-offload")},
 			{Cmd: add, Err: fmt.Errorf("first add failed")},
-			{Cmd: "ovs-vsctl --timeout=30 --if-exists del-port br-blue veth-new"},
+			{Cmd: "ovs-vsctl --timeout=30 --if-exists del-port br-int-blue veth-new"},
 			{Cmd: add},
 			{Cmd: genOVSFindCmd("30", "interface", "name", "external-ids:sandbox=sandbox")},
 			{Cmd: genOVSFindCmd("30", "qos", "_uuid", "external-ids:sandbox=sandbox")},
 			{Cmd: genOVSGetCmd("Interface", hostIface, "external-ids", "iface-id") + " external-ids:ovn-installed", Output: "ns_pod\ntrue"},
-			{Cmd: "ovs-vsctl --timeout=30 del-port br-blue veth-new"},
+			{Cmd: "ovs-vsctl --timeout=30 del-port br-int-blue veth-new"},
 		})
 
 		Expect(ConfigureOVS(ctx, nil, "ns", "pod", "", hostIface, ifInfo, "sandbox", "", false, nil)).To(Succeed())

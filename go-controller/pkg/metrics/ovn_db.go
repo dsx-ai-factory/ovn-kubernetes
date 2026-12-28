@@ -215,6 +215,10 @@ var (
 
 func getNBDBSockPath() (string, error) {
 	paths := []string{config.OvsPaths.RunDir, config.OvnNorth.RunDir}
+	if config.Default.InstanceID != "" {
+		// A socket in the shared OVS directory belongs to the unnamed peer.
+		paths = []string{config.OvnNorth.RunDir}
+	}
 	for _, basePath := range paths {
 		if _, err := util.AppFs.Stat(basePath + "ovnnb_db.sock"); err == nil {
 			klog.Infof("ovnnb_db.sock found at %s", basePath)
@@ -273,25 +277,8 @@ func RegisterOvnDBMetrics(ovnRegistry prometheus.Registerer) ([]*util.OvsDbPrope
 		},
 		func() float64 { return 1 },
 	))
-	var dbProperties []*util.OvsDbProperties
-	nbdbProps, err := util.GetOvsDbProperties(config.OvnNorth.DbLocation)
-	if err != nil {
-		klog.Errorf("Failed to init nbdb properties: %s", err)
-	} else {
-		klog.Infof("Found OVN NB DB: %v", nbdbProps)
-		dbProperties = append(dbProperties, nbdbProps)
-	}
-	sbdbProps, err := util.GetOvsDbProperties(config.OvnSouth.DbLocation)
-	if err != nil {
-		klog.Errorf("Failed to init sbdb properties: %s", err)
-	} else {
-		klog.Infof("Found OVN SB DB: %v", sbdbProps)
-		dbProperties = append(dbProperties, sbdbProps)
-	}
-	if len(dbProperties) == 0 {
-		klog.Errorf("Failed to init properties for all databases")
-		return nil, false
-	}
+	dbProperties := util.GetOvsDbProperties()
+
 	// Register the ovn*_db coverage/show metrics with prometheus
 	// Note: Periodic updaters removed - metrics will be updated on-demand when /metrics is requested
 	componentCoverageShowMetricsMap[ovnNorthDB] = ovnNorthDbCoverageShowMetricsMap

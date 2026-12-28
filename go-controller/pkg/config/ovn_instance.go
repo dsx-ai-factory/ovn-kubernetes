@@ -6,26 +6,25 @@ package config
 import (
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/types"
 )
 
 // The bridge also names a Linux interface, whose name is limited to 15 bytes.
 const maxOVNBridgeNameLength = 15
 
+const maxInstanceIDLength = maxOVNBridgeNameLength - len(types.DefaultIntegrationBridge+"-")
+
 const reassemblyConntrackZoneOffset = 5
 
-var ovnBridgeNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
-
 func validateOVNInstanceConfig(cfg DefaultConfig) error {
-	// An explicit bridge prevents a named instance from accidentally sharing br-int.
-	if cfg.OvnChassisName != "" && cfg.OvnBridgeName == "" {
-		return fmt.Errorf("ovn-bridge-name is required when ovn-chassis-name is set")
-	}
-	if name := cfg.OvnBridgeName; name != "" {
-		if len(name) > maxOVNBridgeNameLength || name == "." || name == ".." || !ovnBridgeNamePattern.MatchString(name) {
-			return fmt.Errorf("invalid ovn-bridge-name %q: use 1-%d ASCII letters, digits, _, ., or -; . and .. are not allowed", name, maxOVNBridgeNameLength)
+	if id := cfg.InstanceID; id != "" {
+		if len(id) > maxInstanceIDLength || len(validation.IsDNS1123Label(id)) != 0 {
+			return fmt.Errorf("invalid instance-id %q: expected a DNS label of at most %d characters", id, maxInstanceIDLength)
 		}
 	}
 	if cfg.CTZoneRange != "" {

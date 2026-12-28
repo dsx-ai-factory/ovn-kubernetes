@@ -12,22 +12,28 @@ import (
 )
 
 func TestMultiInstanceNames(t *testing.T) {
-	originalBridge := config.Default.OvnBridgeName
+	originalID := config.Default.InstanceID
 	originalChassis := config.Default.OvnChassisName
 	t.Cleanup(func() {
-		config.Default.OvnBridgeName = originalBridge
+		config.Default.InstanceID = originalID
 		config.Default.OvnChassisName = originalChassis
 	})
 
-	config.Default.OvnBridgeName = ""
-	config.Default.OvnChassisName = ""
-	assert.Equal(t, "br-int", GetOVSIntegrationBridgeName())
-	assert.Equal(t, "ovn-remote", OvnExternalIDKey("ovn-remote"))
-	assert.Equal(t, "patch-br-ex_node-a-to-br-int", GetPatchPortName("br-ex", "node-a"))
-
-	config.Default.OvnBridgeName = "br-int-dpu"
-	config.Default.OvnChassisName = "dpu-node-a"
-	assert.Equal(t, "br-int-dpu", GetOVSIntegrationBridgeName())
-	assert.Equal(t, "ovn-remote-dpu-node-a", OvnExternalIDKey("ovn-remote"))
-	assert.Equal(t, "patch-br-ex_node-a-to-br-int-dpu", GetPatchPortName("br-ex", "node-a"))
+	for _, tc := range []struct {
+		id, chassis, bridge, remoteKey string
+	}{
+		{"", "", "br-int", "ovn-remote"},
+		{"dpu", "node-a-dpu", "br-int-dpu", "ovn-remote-node-a-dpu"},
+		{"int", "node-a-int", "br-int-int", "ovn-remote-node-a-int"},
+		{"ext", "node-a-ext", "br-int-ext", "ovn-remote-node-a-ext"},
+		{"a-234567", "node-a-a-234567", "br-int-a-234567", "ovn-remote-node-a-a-234567"},
+	} {
+		t.Run(tc.bridge, func(t *testing.T) {
+			config.Default.InstanceID = tc.id
+			config.Default.OvnChassisName = tc.chassis
+			assert.Equal(t, tc.bridge, GetOVSIntegrationBridgeName())
+			assert.Equal(t, tc.remoteKey, OvnExternalIDKey("ovn-remote"))
+			assert.Equal(t, "patch-br-ex_node-a-to-"+tc.bridge, GetPatchPortName("br-ex", "node-a"))
+		})
+	}
 }

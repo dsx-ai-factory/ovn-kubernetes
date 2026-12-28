@@ -1961,7 +1961,7 @@ udn-allowed-default-services= ns/svc, ns1/svc1
 				gomega.Expect(fexec.CalledMatchesExpected()).To(gomega.BeTrue(), fexec.ErrorDesc)
 			},
 			Entry("default instance", "", "/var/run/ovn/", "ovn-remote"),
-			Entry("named instance", "dpf-dpu0", "/var/run/ovn/dpf-dpu0/", "ovn-remote-dpf-dpu0"),
+			Entry("named instance", "dpu0-dpf", "/var/run/ovn/dpf/", "ovn-remote-dpu0-dpf"),
 		)
 
 		It("rejects configuring ovn-controller with the northbound DB", func() {

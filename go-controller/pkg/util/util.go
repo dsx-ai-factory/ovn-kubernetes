@@ -245,13 +245,12 @@ func GetNodeChassisID() (string, error) {
 	return getFromOVSExternalIds("system-id")
 }
 
-// GetOVSIntegrationBridgeName returns the integration bridge configured for
-// this instance, or the legacy bridge name when no override is set.
+// GetOVSIntegrationBridgeName returns the integration bridge for this OVN instance.
 func GetOVSIntegrationBridgeName() string {
-	if config.Default.OvnBridgeName != "" {
-		return config.Default.OvnBridgeName
+	if id := config.Default.InstanceID; id != "" {
+		return types.DefaultIntegrationBridge + "-" + id
 	}
-	return "br-int"
+	return types.DefaultIntegrationBridge
 }
 
 // OvnExternalIDKey returns an OVS external_ids key scoped to the configured

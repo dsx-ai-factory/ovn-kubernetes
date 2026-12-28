@@ -209,13 +209,13 @@ func CreateOrUpdateNodeChassis(sbClient libovsdbclient.Client, chassis *sbdb.Cha
 }
 
 // CreateOrUpdateLocalChassis permits adoption only for the configured controller
-// node and the ID read from its local OVS instance. If a previous owner is
-// recorded, ownerIsGone must confirm that the owner no longer exists.
+// node and its effective chassis ID. If a previous owner is recorded,
+// ownerIsGone must confirm that the owner no longer exists.
 func CreateOrUpdateLocalChassis(sbClient libovsdbclient.Client, chassis *sbdb.Chassis, localNodeName, localChassisID string, ownerIsGone func(string) (bool, error), validateNew func() error, encaps ...*sbdb.Encap) error {
 	if localNodeName == "" || localChassisID == "" ||
 		chassis.ExternalIDs[ChassisNodeNameExternalID] != localNodeName || chassis.Name != localChassisID ||
 		chassis.OtherConfig["is-remote"] != "false" {
-		return fmt.Errorf("chassis %q does not match the local node and OVS identity", chassis.Name)
+		return fmt.Errorf("chassis %q does not match the local node and chassis identity", chassis.Name)
 	}
 	canAdoptLocal := func(previousOwner string) (bool, error) {
 		if previousOwner == "" {

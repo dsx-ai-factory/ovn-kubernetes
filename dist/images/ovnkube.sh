@@ -118,8 +118,9 @@ fi
 # OVNKUBE_SKIP_CTMARK_HOSTPORTS - list of tcp/udp ports of host services that must not be subjected to CT-Marking
 # OVNKUBE_SECURE_MGMT_PORT - secure the management port by ACLs. Disabled by default.
 # OVNKUBE_ENABLE_KATA_DAN - when true, enable Kata DAN config generation support
-# OVN_INSTANCE_ID - optional OVN-Kubernetes instance ID used to derive a unique local chassis name
-# OVN_BRIDGE_NAME - integration bridge name, defaults to br-${OVN_INSTANCE_ID} for named instances; at most 15 ASCII letters, digits, '_', '.', or '-'
+# OVN_INSTANCE_ID - DNS label of at most 8 characters, empty for the default instance.
+#                   Must be empty when OVNKUBE_NODE_MODE=dpu.
+#                   The integration bridge is br-int for the default instance and br-int-<id> otherwise.
 # OVN_DATAPATH_TYPE - optional OVS datapath type for this controller's integration bridge
 # OVN_CT_ZONE_RANGE - decimal min-max range (1 <= min <= max <= 65535), required for ovn-controller when OVN_INSTANCE_ID is set
 # OVN_VTEP_IFACE - optional interface used to derive OVN_ENCAP_IP when it is not explicitly set
@@ -132,21 +133,19 @@ cmd=${1:-""}
 
 bracketify() { case "$1" in *:*) echo "[$1]" ;; *) echo "$1" ;; esac; }
 
-sanitize_ovn_id() {
-  echo "$1" | sed -E 's/[^A-Za-z0-9_.-]+/-/g; s/^-+//; s/-+$//'
-}
-
 validate_ovn_instance_config() {
-  local bridge_name="$1" ct_zone_range="$2"
+  local instance_id="$1" ct_zone_range="$2" node_mode="$3"
   local LC_ALL=C
-  local bridge_pattern='^[A-Za-z0-9_.-]+$'
-  local max_bridge_length=15
+  local instance_id_pattern='^[a-z0-9]([a-z0-9-]{0,6}[a-z0-9])?$'
 
-  if [[ -n "$bridge_name" ]] &&
-     { [[ ${#bridge_name} -gt $max_bridge_length || "$bridge_name" == "." || "$bridge_name" == ".." ]] ||
-       [[ ! "$bridge_name" =~ $bridge_pattern ]]; }; then
-    printf 'invalid OVN_BRIDGE_NAME %s: use 1-15 ASCII letters, digits, _, ., or -; . and .. are not allowed\n' "$bridge_name" >&2
-    echo "Set OVN_BRIDGE_NAME explicitly to a valid name if the derived name is invalid" >&2
+  # ovnkube-init.sh provisions only the unnamed DPU's host and gateway keys.
+  if [[ "$node_mode" == "dpu" && -n "$instance_id" ]]; then
+    echo "OVN_INSTANCE_ID must be empty when OVNKUBE_NODE_MODE=dpu" >&2
+    return 1
+  fi
+
+  if [[ -n "$instance_id" && ! "$instance_id" =~ $instance_id_pattern ]]; then
+    printf 'invalid OVN_INSTANCE_ID %s: expected a DNS label of at most 8 characters\n' "$instance_id" >&2
     return 1
   fi
 
@@ -161,18 +160,6 @@ validate_ovn_instance_config() {
     fi
   fi
   return 0
-}
-
-validate_ovn_db_socket_path() {
-  local LC_ALL=C
-  local socket_path="$1"
-  # Linux sockaddr_un has 108 bytes for the pathname including the terminating NUL.
-  local max_bytes=107
-  if (( ${#socket_path} > max_bytes )); then
-    printf 'OVN database socket path %s is %d bytes (maximum %d). Shorten OVN_INSTANCE_ID or the node name.\n' \
-      "$socket_path" "${#socket_path}" "$max_bytes" >&2
-    return 1
-  fi
 }
 
 external_id_key() {
@@ -269,19 +256,14 @@ ovn_northd_opts=${OVN_NORTHD_OPTS:-""}
 
 # ovn-controller
 ovn_controller_opts=${OVN_CONTROLLER_OPTS:-""}
+ovnkube_node_mode=${OVNKUBE_NODE_MODE:-"full"}
 ovn_instance_id=${OVN_INSTANCE_ID:-""}
-ovn_chassis_name=""
-ovn_bridge_name=${OVN_BRIDGE_NAME:-""}
 ovn_datapath_type=${OVN_DATAPATH_TYPE:-""}
 ovn_ct_zone_range=${OVN_CT_ZONE_RANGE:-""}
 
-# Validate the derived name unchanged so long or invalid IDs require an explicit bridge.
-if [[ -n "$ovn_instance_id" && -z "$ovn_bridge_name" ]]; then
-  ovn_bridge_name="br-${ovn_instance_id}"
-fi
-
 # ovn-controller consumes these settings without going through Go config validation.
-validate_ovn_instance_config "$ovn_bridge_name" "$ovn_ct_zone_range" || exit 1
+validate_ovn_instance_config "$ovn_instance_id" "$ovn_ct_zone_range" "$ovnkube_node_mode" || exit 1
+integration_bridge="br-int${ovn_instance_id:+-${ovn_instance_id}}"
 
 # set the log level for ovnkube
 ovnkube_loglevel=${OVNKUBE_LOGLEVEL:-4}
@@ -464,8 +446,6 @@ if [[ -n "${ovnkube_cluster_default_nad}" ]]; then
   ovnkube_cluster_default_nad_flag="--cluster-default-nad=${ovnkube_cluster_default_nad}"
 fi
 
-# OVNKUBE_NODE_MODE - is the mode which ovnkube node operates
-ovnkube_node_mode=${OVNKUBE_NODE_MODE:-"full"}
 ovnkube_publish_dpu_serial_flag=
 if [[ ${ovnkube_node_mode} == "dpu-host" && ${OVNKUBE_NODE_PUBLISH_DPU_SERIAL:-false} == "true" ]]; then
   ovnkube_publish_dpu_serial_flag="--publish-dpu-serial"
@@ -543,8 +523,7 @@ ovn_disable_requestedchassis=${OVN_DISABLE_REQUESTEDCHASSIS:-true}
 ovn_k8s_node=
 # Keep the legacy host override for unnamed stacks. A named full-mode stack
 # must not adopt host metadata belonging to a DPU-mode peer sharing OVS.
-if [[ ${ovnkube_node_mode} != "dpu-host" &&
-      ( -z ${ovn_instance_id} || ${ovnkube_node_mode} == "dpu" ) ]]; then
+if [[ ${ovnkube_node_mode} != "dpu-host" && -z ${ovn_instance_id} ]]; then
   ovn_k8s_node=$(ovs-vsctl --if-exists get Open_vSwitch . external_ids:host-k8s-nodename | tr -d '\"')
   if [[ ! -z $ovn_k8s_node ]]; then
     echo "host-k8s-nodename is set, overriding K8S_NODE with $ovn_k8s_node"
@@ -552,15 +531,10 @@ if [[ ${ovnkube_node_mode} != "dpu-host" &&
   fi
 fi
 
+ovn_chassis_name=""
 if [[ -n "${ovn_instance_id}" ]]; then
-  ovn_instance_id=$(sanitize_ovn_id "${ovn_instance_id}")
-  if [[ -z "${ovn_instance_id}" ]]; then
-    echo "OVN_INSTANCE_ID must contain at least one valid character. Exiting..."
-    exit 1
-  fi
-  ovn_chassis_name=$(sanitize_ovn_id "${ovn_instance_id}-${K8S_NODE:-${ovn_pod_host}}")
-fi
-if [[ -n "${ovn_chassis_name}" ]]; then
+  K8S_NODE=${K8S_NODE:-${ovn_pod_host}}
+  ovn_chassis_name="${K8S_NODE}-${ovn_instance_id}"
   ovn_controller_opts="--ovn-controller-system-id=${ovn_chassis_name} ${ovn_controller_opts}"
 fi
 
@@ -637,50 +611,56 @@ ovnkube_enable_kata_dan=${OVNKUBE_ENABLE_KATA_DAN:-"false"}
 # Base directory of Kata Container's DAN(Directly Attachable Network) config
 kata_dan_conf_dir=/var/run/ovn-kubernetes/dans
 
-# Determine the ovn rundir.
-if [[ -f /usr/bin/ovn-appctl ]]; then
-  # ovn-appctl is present. Use new ovn run dir path.
-  OVN_RUNDIR=/var/run/ovn
-  OVNCTL_PATH=/usr/share/ovn/scripts/ovn-ctl
-  OVN_LOGDIR=/var/log/ovn
-  OVN_ETCDIR=/etc/ovn
-else
-  # ovn-appctl is not present. Use openvswitch run dir path.
-  OVN_RUNDIR=/var/run/openvswitch
-  OVNCTL_PATH=/usr/share/openvswitch/scripts/ovn-ctl
-  OVN_LOGDIR=/var/log/openvswitch
-  OVN_ETCDIR=/etc/openvswitch
-fi
-
 OVS_RUNDIR=/var/run/openvswitch
 OVS_LOGDIR=/var/log/openvswitch
+OVN_RUNDIR=/var/run/ovn
+OVN_LOGDIR=/var/log/ovn
+OVN_ETCDIR=/etc/ovn
+OVNCTL_PATH=/usr/share/ovn/scripts/ovn-ctl
+if [[ ! -f /usr/bin/ovn-appctl ]]; then
+  OVNCTL_PATH=/usr/share/openvswitch/scripts/ovn-ctl
+  # Older packages kept the default instance in the OVS directories.
+  if [[ -z "${ovn_instance_id}" ]]; then
+    OVN_RUNDIR=${OVS_RUNDIR}
+    OVN_LOGDIR=${OVS_LOGDIR}
+    OVN_ETCDIR=/etc/openvswitch
+  fi
+fi
 
-# ovn-ctl consumes OVN_DBDIR when creating and starting the local databases.
-# Keep the legacy location for the default instance and isolate named instances.
+# Both node charts mount the same host directories. Use the instance ID
+# alone so a node name change cannot select a different database.
+if [[ -n "${ovn_instance_id}" ]]; then
+  OVN_ETCDIR+="/${ovn_instance_id}"
+  OVN_RUNDIR+="/${ovn_instance_id}"
+  OVN_LOGDIR+="/${ovn_instance_id}"
+  ovnkubelogdir+="/${ovn_instance_id}"
+  # Only database servers write to /etc/ovn. The node mounts it read-only.
+  case "${cmd}" in
+    local-nb-ovsdb|local-sb-ovsdb)
+      mkdir -p "${OVN_ETCDIR}" "${OVN_RUNDIR}" "${OVN_LOGDIR}" || exit 1
+      ;;
+    run-ovn-northd|ovn-controller)
+      mkdir -p "${OVN_RUNDIR}" "${OVN_LOGDIR}" || exit 1
+      ;;
+    ovnkube-controller*|ovn-node|ovn-cluster-manager)
+      mkdir -p "${OVN_RUNDIR}" "${ovnkubelogdir}" || exit 1
+      ;;
+  esac
+fi
+
+# ovn-ctl and ovnkube must open the same local database files.
 OVN_DBDIR="${OVN_ETCDIR}"
-if [[ -n "${ovn_chassis_name}" ]]; then
-  OVN_DBDIR="${OVN_DBDIR}/${ovn_chassis_name}"
-fi
-
-if [[ -n "${ovn_chassis_name}" ]]; then
-  OVN_RUNDIR="${OVN_RUNDIR}/${ovn_chassis_name}"
-  # The Go client dials these paths directly. The NB and SB socket names are the same length.
-  validate_ovn_db_socket_path "${OVN_RUNDIR}/ovnnb_db.sock" || exit 1
-  OVN_LOGDIR="${OVN_LOGDIR}/${ovn_chassis_name}"
-  ovnkubelogdir="${ovnkubelogdir}/${ovn_chassis_name}"
-  mkdir -p "${OVN_RUNDIR}" "${OVN_LOGDIR}"
-fi
 export OVN_RUNDIR OVN_LOGDIR OVN_ETCDIR OVN_DBDIR OVS_RUNDIR OVS_LOGDIR
 
 ovn_instance_opts="--conntrack-zone=${ovn_conntrack_zone}"
 ovn_instance_opts+=" --nb-db-location=${OVN_DBDIR}/ovnnb_db.db"
 ovn_instance_opts+=" --sb-db-location=${OVN_DBDIR}/ovnsb_db.db"
-if [[ -n "${ovn_chassis_name}" ]]; then
-  ovn_instance_opts+=" --ovn-chassis-name=${ovn_chassis_name}"
+if [[ -n "${ovn_instance_id}" ]]; then
+  ovn_instance_opts+=" --instance-id=${ovn_instance_id}"
   ovn_instance_opts+=" --nb-run-dir=${OVN_RUNDIR}/ --sb-run-dir=${OVN_RUNDIR}/"
-fi
-if [[ -n "${ovn_bridge_name}" ]]; then
-  ovn_instance_opts+=" --ovn-bridge-name=${ovn_bridge_name}"
+  if [[ ${ovnkube_node_mode} == "full" ]]; then
+    ovn_instance_opts+=" --cnilogfile=${ovnkubelogdir}/ovn-k8s-cni-overlay.log"
+  fi
 fi
 if [[ -n "${ovn_ct_zone_range}" ]]; then
   ovn_instance_opts+=" --ct-zone-range=${ovn_ct_zone_range}"
@@ -690,14 +670,14 @@ fi
 
 setup_ovs_permissions() {
   if [ ${ovs_user_id:-XX} != "XX" ]; then
-    chown -R ${ovs_user_id} /etc/openvswitch
-    chown -R ${ovs_user_id} ${OVS_RUNDIR}
-    chown -R ${ovs_user_id} ${OVS_LOGDIR}
+    if [[ "${cmd}" == "ovs-server" || -z "${ovn_instance_id}" ]]; then
+      chown -R "${ovs_user_id}" /etc/openvswitch "${OVS_RUNDIR}" "${OVS_LOGDIR}"
+    fi
+    if [[ "${cmd}" == "ovs-server" && -n "${ovn_instance_id}" ]]; then
+      return 0
+    fi
     mkdir -p "${OVN_DBDIR}" 2>/dev/null || true
-    chown -R ${ovs_user_id} "${OVN_ETCDIR}"
-    chown -R ${ovs_user_id} "${OVN_DBDIR}"
-    chown -R ${ovs_user_id} ${OVN_RUNDIR}
-    chown -R ${ovs_user_id} ${OVN_LOGDIR}
+    chown -R "${ovs_user_id}" "${OVN_DBDIR}" "${OVN_RUNDIR}" "${OVN_LOGDIR}"
   fi
 }
 
@@ -828,11 +808,8 @@ add_garp_drop_flow() {
     local bridge="$1"
     local cookie="0x0305"
     local priority="498"
-    local integration_bridge="${ovn_bridge_name:-br-int}"
-    # If the bridge and patch port exist, add the flow to the port ending in the configured integration bridge.
-    # FIXME: can we generate the exact name. Its possible we add these flows to the incorrect port when selecting on substring
-    for port_name in $(ovs-vsctl list-ports $bridge); do
-        if [[ "$port_name" == *"-to-${integration_bridge}" ]]; then
+    for port_name in $(ovs-vsctl list-ports "$bridge"); do
+        if [[ "$port_name" == patch-*"-to-${integration_bridge}" ]]; then
             local of_port=$(ovs-vsctl get interface $port_name ofport)
             ovs-ofctl add-flow $bridge "cookie=$cookie,table=0,priority=$priority,in_port=$of_port,arp,arp_op=1,actions=drop" > /dev/null
             break
@@ -1060,11 +1037,13 @@ display_env() {
   echo OVN_NORTHD_OPTS ${ovn_northd_opts}
   echo OVN_CONTROLLER_OPTS ${ovn_controller_opts}
   echo OVN_INSTANCE_ID ${ovn_instance_id}
-  echo OVN_BRIDGE_NAME ${ovn_bridge_name}
+  echo "OVN integration bridge ${integration_bridge}"
   echo OVN_DATAPATH_TYPE ${ovn_datapath_type}
   echo OVN_CT_ZONE_RANGE ${ovn_ct_zone_range}
   echo OVN_RUNDIR ${OVN_RUNDIR}
   echo OVN_DBDIR ${OVN_DBDIR}
+  echo OVN_LOGDIR ${OVN_LOGDIR}
+  echo OVNKUBE_LOGDIR ${ovnkubelogdir}
   echo OVN_LOGLEVEL_CONTROLLER ${ovn_loglevel_controller}
   echo OVN_GATEWAY_MODE ${ovn_gateway_mode}
   echo OVN_GATEWAY_OPTS ${ovn_gateway_opts}
@@ -1084,7 +1063,6 @@ display_env() {
 
 ovn_debug() {
   wait_for_event attempts=3 local_dbs_ready
-  local integration_bridge="${ovn_bridge_name:-br-int}"
 
   # get ovs/ovn info from the node for debug purposes (uses local NB/SB unix sockets)
   echo "=========== ovn_debug   hostname: ${ovn_pod_host} ============="
@@ -1289,7 +1267,7 @@ local-sb-ovsdb() {
 
 # v1.4.0 - Runs northd.
 run-ovn-northd() {
-  trap 'ovn-appctl -t ovn-northd exit >/dev/null 2>&1; exit 0' TERM
+  trap 'stop_ovn_daemon ovn-northd; exit $?' TERM
   check_ovn_daemonset_version "1.4.0"
   rm -f ${OVN_RUNDIR}/ovn-northd.pid
   rm -f ${OVN_RUNDIR}/ovn-northd.*.ctl
@@ -1747,7 +1725,12 @@ ovnkube-controller-with-node() {
   # send sig term to background job (ovnkube-node process), remove CNI conf and resume background job until it ends.
   # currently we the process to background, therefore wait until that process removes its pid file on exit.
   # if the pid file doesnt exist, we exit immediately.
-  trap 'kill $(jobs -p) ; rm -f /etc/cni/net.d/10-ovn-kubernetes.conf ; wait_ovnkube_controller_with_node_done; exit 0' TERM
+  trap 'kill $(jobs -p)
+        if [[ ${ovnkube_node_mode} != "dpu" ]]; then
+          rm -f /etc/cni/net.d/10-ovn-kubernetes.conf
+        fi
+        wait_ovnkube_controller_with_node_done
+        exit 0' TERM
   check_ovn_daemonset_version "1.4.0"
   rm -f ${OVN_RUNDIR}/ovnkube-controller-with-node.pid
 
@@ -2792,27 +2775,29 @@ ovn-cluster-manager() {
   exit 9
 }
 
-stop_ovn_controller() {
-  local pid_file="${OVN_RUNDIR}/ovn-controller.pid"
+stop_ovn_daemon() {
+  local daemon="$1"
+  shift
+  local pid_file="${OVN_RUNDIR}/${daemon}.pid"
   local pid
 
-  # TERM can arrive before startup or after the controller has already exited.
+  # TERM can arrive before startup or after the daemon has already exited.
   if [[ ! -e "${pid_file}" ]]; then
     return 0
   fi
   if ! pid=$(cat "${pid_file}"); then
-    echo "Failed to read ovn-controller PID file ${pid_file}" >&2
+    echo "Failed to read ${daemon} PID file ${pid_file}" >&2
     return 1
   fi
   if [[ ! "${pid}" =~ ^[1-9][0-9]*$ ]]; then
-    echo "Invalid ovn-controller PID in ${pid_file}" >&2
+    echo "Invalid ${daemon} PID in ${pid_file}" >&2
     return 1
   fi
 
   # A bare target can resolve to another instance through shared OVS_RUNDIR.
-  local ctl_file="${OVN_RUNDIR}/ovn-controller.${pid}.ctl"
-  if ! ovs-appctl --timeout=5 -t "${ctl_file}" exit --restart; then
-    echo "Failed to stop ovn-controller through ${ctl_file}" >&2
+  local ctl_file="${OVN_RUNDIR}/${daemon}.${pid}.ctl"
+  if ! ovs-appctl --timeout=5 -t "${ctl_file}" exit "$@"; then
+    echo "Failed to stop ${daemon} through ${ctl_file}" >&2
     return 1
   fi
   return 0
@@ -2827,7 +2812,7 @@ ovn-controller() {
   if [[ -n "${ovn_ct_zone_range}" ]]; then
     ovn-kube-util validate-ct-zone-range --conntrack-zone="${ovn_conntrack_zone}" -- "${ovn_ct_zone_range}" || exit 1
   fi
-  trap 'stop_ovn_controller; exit $?' TERM
+  trap 'stop_ovn_daemon ovn-controller --restart; exit $?' TERM
   check_ovn_daemonset_version "1.4.0"
   rm -f ${OVN_RUNDIR}/ovn-controller.pid
 
@@ -2848,12 +2833,12 @@ ovn-controller() {
     echo "Exiting, failed to set OVS external ID ${ovn_remote_key}=${ovn_remote}"
     exit 1
   fi
-  if [[ -n "${ovn_bridge_name}" ]]; then
+  if [[ -n "${ovn_instance_id}" ]]; then
     local ovn_bridge_key
     ovn_bridge_key=$(external_id_key ovn-bridge)
-    ovs-vsctl set Open_vSwitch . external_ids:${ovn_bridge_key}=\"${ovn_bridge_name}\"
+    ovs-vsctl set Open_vSwitch . external_ids:${ovn_bridge_key}=\"${integration_bridge}\"
     if [[ $? != 0 ]]; then
-      echo "Exiting, failed to set OVS external ID ${ovn_bridge_key}=${ovn_bridge_name}"
+      echo "Exiting, failed to set OVS external ID ${ovn_bridge_key}=${integration_bridge}"
       exit 1
     fi
   fi
@@ -2874,7 +2859,7 @@ ovn-controller() {
       exit 1
     fi
   fi
-  if [[ -n "${ovn_chassis_name}" ]]; then
+  if [[ -n "${ovn_instance_id}" ]]; then
     # An absent key inherits the global bridge mappings. Preserve any mappings
     # already configured for this chassis by adding the key only if missing.
     local mappings_key
@@ -2886,7 +2871,6 @@ ovn-controller() {
   fi
 
   echo "=============== ovn-controller  start_controller"
-  rm -f /var/run/ovn-kubernetes/cni/*
   rm -f ${OVN_RUNDIR}/ovn-controller.*.ctl
 
   run_as_ovs_user_if_needed \
