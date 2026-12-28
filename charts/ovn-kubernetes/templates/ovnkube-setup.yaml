@@ -133,6 +133,9 @@ metadata:
     admission.gatekeeper.sh/ignore: skip-opa-policy-check
 {{- end }}
 
+{{- /* The DPU agent uses the host API. Keep shared local roles for mixed deployments. */}}
+{{- $otherWorkloads := omit .Subcharts "ovnkube-single-node-zone-dpu" "ovnkube-crds" }}
+{{- if or $otherWorkloads (not (hasKey .Subcharts "ovnkube-single-node-zone-dpu")) }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -213,6 +216,7 @@ subjects:
     namespace: {{ .Values.global.namespace }}
     name: ovn-ovs
   {{- end }}
+{{- end }}
 
 {{- if hasKey .Subcharts "ovs-node" }}
 ---
