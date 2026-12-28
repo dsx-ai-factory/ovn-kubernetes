@@ -6,6 +6,8 @@ SPDX-License-Identifier: Apache-2.0
 {{- if not (contains "/" $clusterDefaultNad) }}
   {{- fail "clusterDefaultNad must be in the format of namespace/name" }}
 {{- end }}
+{{- /* The DPU controller still needs a valid NAD name for the host API. */}}
+{{- if ne (include "ovn-kubernetes.isDPUOnly" .) "true" }}
 {{- $nameDict := split "/" $clusterDefaultNad }}
 {{- $nadNs := $nameDict._0 }}
 {{- $nadName := $nameDict._1 }}
@@ -32,3 +34,4 @@ spec:
     "logfile-maxbackups": 5,
     "logfile-maxage": 5
     }'
+{{- end }}

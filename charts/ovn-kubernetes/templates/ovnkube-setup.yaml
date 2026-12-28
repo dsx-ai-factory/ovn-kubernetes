@@ -124,8 +124,7 @@ metadata:
 {{- end }}
 
 {{- /* The DPU agent uses the host cluster's ovn-host-network namespace and API. */}}
-{{- $otherWorkloads := omit .Subcharts "ovnkube-single-node-zone-dpu" "ovnkube-crds" }}
-{{- if or $otherWorkloads (not (hasKey .Subcharts "ovnkube-single-node-zone-dpu")) }}
+{{- if ne (include "ovn-kubernetes.isDPUOnly" .) "true" }}
 {{- if or .Values.global.skipCallToK8s (eq (include "ovn-kubernetes.needNamespace" "ovn-host-network") "true") }}
 ---
 apiVersion: v1

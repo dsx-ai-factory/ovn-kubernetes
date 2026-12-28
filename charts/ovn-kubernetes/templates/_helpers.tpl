@@ -89,6 +89,12 @@ Get coredns cluster IP
 {{- end }}
 {{- end }}
 
+{{/* CRDs may accompany the DPU agent without adding a local workload. */}}
+{{- define "ovn-kubernetes.isDPUOnly" -}}
+{{- $otherWorkloads := omit .Subcharts "ovnkube-single-node-zone-dpu" "ovnkube-crds" -}}
+{{- and (hasKey .Subcharts "ovnkube-single-node-zone-dpu") (empty $otherWorkloads) -}}
+{{- end -}}
+
 {{/*
 Check if namespace spec is needed or not
 - if namespace doesn't exist, return "true"
