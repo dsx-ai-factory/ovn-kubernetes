@@ -123,6 +123,8 @@ metadata:
     securesystemsengineering.connaisseur/webhook: ignore
 {{- end }}
 
+{{- /* The DPU agent uses the host cluster's ovn-host-network namespace and API. */}}
+{{- if ne (include "ovn-kubernetes.isDPUOnly" .) "true" }}
 {{- if or .Values.global.skipCallToK8s (eq (include "ovn-kubernetes.needNamespace" "ovn-host-network") "true") }}
 ---
 apiVersion: v1
@@ -213,6 +215,7 @@ subjects:
     namespace: {{ .Values.global.namespace }}
     name: ovn-ovs
   {{- end }}
+{{- end }}
 
 {{- if hasKey .Subcharts "ovs-node" }}
 ---
