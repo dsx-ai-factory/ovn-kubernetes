@@ -123,6 +123,9 @@ metadata:
     securesystemsengineering.connaisseur/webhook: ignore
 {{- end }}
 
+{{- /* The DPU agent uses the host cluster's ovn-host-network namespace and API. */}}
+{{- $otherWorkloads := omit .Subcharts "ovnkube-single-node-zone-dpu" "ovnkube-crds" }}
+{{- if or $otherWorkloads (not (hasKey .Subcharts "ovnkube-single-node-zone-dpu")) }}
 {{- if or .Values.global.skipCallToK8s (eq (include "ovn-kubernetes.needNamespace" "ovn-host-network") "true") }}
 ---
 apiVersion: v1
@@ -133,9 +136,6 @@ metadata:
     admission.gatekeeper.sh/ignore: skip-opa-policy-check
 {{- end }}
 
-{{- /* The DPU agent uses the host API. Keep shared local roles for mixed deployments. */}}
-{{- $otherWorkloads := omit .Subcharts "ovnkube-single-node-zone-dpu" "ovnkube-crds" }}
-{{- if or $otherWorkloads (not (hasKey .Subcharts "ovnkube-single-node-zone-dpu")) }}
 ---
 apiVersion: v1
 kind: ServiceAccount
